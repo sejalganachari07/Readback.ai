@@ -26,6 +26,9 @@ const positive = (v) => (Number.isInteger(v) && v > 0 && v < 1e10 ? v : null);
 
 export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary(), speech = sarvamSpeech } = {}) {
     const app = express();
+    // Behind a host's proxy (Render, Railway), so sign-in cookies are marked Secure over https.
+    if (process.env.TRUST_PROXY) app.set("trust proxy", 1);
+    app.get("/healthz", (req, res) => res.type("text").send("ok")); // for the host's health check
     app.use(express.json({ limit: "1mb" }));
     const api = express.Router();
     const send = (res, status = 200) => res.status(status).json(readState(db, res.req.user.id));

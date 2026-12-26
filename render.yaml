@@ -1,0 +1,27 @@
+# Render Blueprint: one web service runs the API and the built site.
+# SQLite needs a disk that survives deploys, and Render only offers disks on paid plans.
+services:
+  - type: web
+    name: readback-ai
+    runtime: node
+    plan: starter
+    region: singapore
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    disk:
+      name: readback-data
+      mountPath: /var/data
+      sizeGB: 5
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: HOST
+        value: 0.0.0.0
+      - key: DB_FILE
+        value: /var/data/readback.db
+      - key: TRUST_PROXY
+        value: "1"
+      - key: SARVAM_API_KEY
+        sync: false # you paste this in the Render dashboard; it never goes in git

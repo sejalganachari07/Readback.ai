@@ -84,6 +84,19 @@ Everything except register, login and logout needs a signed-in session.
 | GET | /documents/:id/chapters, /documents/:id/pages/:page/sentences | |
 | POST | /documents/:id/audio | page, sentence, language, voice |
 
+## Deploying on Render
+
+`render.yaml` sets up one web service that runs the API and the built site, with a disk for the SQLite database.
+
+1. Push the repo to GitHub.
+2. In Render, choose **New > Blueprint**, pick the repo, and approve the plan.
+3. When asked, paste your `SARVAM_API_KEY`.
+4. Open the `onrender.com` address once the deploy is live.
+
+The disk needs a paid plan (Starter). On the free plan the database is wiped on every deploy and restart, so accounts and uploaded books would vanish.
+
+Settings the host needs: `HOST=0.0.0.0`, `DB_FILE` on the disk, `TRUST_PROXY=1` behind a proxy, and `SARVAM_API_KEY`. `/healthz` answers `ok` for health checks.
+
 ## Before putting it online
 
 The server only listens on your own computer by default. To host it, put it behind HTTPS and add limits on sign-ups, uploads and AI use.

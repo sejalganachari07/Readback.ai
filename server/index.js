@@ -11,7 +11,7 @@ for (const path of ["../.env", "../src/.env"]) {
 
 const file = process.env.DB_FILE || fileURLToPath(new URL("./data/readback.db", import.meta.url));
 const port = Number(process.env.PORT) || 3001;
-// Local only by default: there is no login, so don't expose this to a network as it is.
+// Local only by default. A host sets HOST=0.0.0.0 so it can reach the server.
 const host = process.env.HOST || "127.0.0.1";
 
 createApp(openDb(file)).listen(port, host, (error) => {
