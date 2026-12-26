@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useStore } from "../store.jsx";
-import { Cover, Shelf } from "../ui.jsx";
+import { BookSearch, Cover, Shelf } from "../ui.jsx";
 
 export default function Discover() {
     const { books, discover, addBook } = useStore();
@@ -14,6 +14,7 @@ export default function Discover() {
         <>
             <h1>Explore your next book</h1>
             <p className="lede">Browse by genre, then keep the ones you like.</p>
+            <BookSearch />
             <div className="chips" role="group" aria-label="Popular genres">
                 {genres.map((g) => <button key={g} className={genre === g ? "" : "ghost"} aria-pressed={genre === g} onClick={() => setGenre(g)}>{g}</button>)}
             </div>

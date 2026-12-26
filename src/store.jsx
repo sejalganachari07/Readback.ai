@@ -22,7 +22,7 @@ export function streak(log) {
     return n;
 }
 
-async function api(method, path, body) {
+export async function api(method, path, body) {
     let res;
     try {
         res = await fetch(`/api${path}`, {
@@ -56,17 +56,49 @@ export const useStore = () => useContext(Ctx);
 
 export function StoreProvider({ children }) {
     const [data, setData] = useState(null);
+    const [user, setUser] = useState(undefined); // undefined while checking, null when signed out
     const [error, setError] = useState("");
     const queue = useRef(Promise.resolve());
+    const enriching = useRef(false);
+
+    // Asks the server to look up covers, a few books at a time. Only cover details are merged,
+    // so a slow lookup never overwrites changes made in the meantime.
+    const enrich = useCallback(async () => {
+        if (enriching.current) return;
+        enriching.current = true;
+        try {
+            for (let left = Infinity; ;) {
+                const state = await api("POST", "/books/enrich", {});
+                const found = new Map(state.books.map((b) => [b.id, b]));
+                setData((d) => d && ({
+                    ...d,
+                    books: d.books.map((b) => {
+                        const f = found.get(b.id);
+                        return f ? { ...b, coverId: f.coverId, olKey: f.olKey, year: f.year, about: f.about, olChecked: f.olChecked } : b;
+                    }),
+                }));
+                const now = state.books.filter((b) => !b.olChecked).length;
+                if (!now || now >= left) break;
+                left = now;
+            }
+        } catch { /* covers are extra; try again next visit */ }
+        enriching.current = false;
+    }, []);
 
     const load = useCallback(async () => {
         setError("");
         try {
+            const me = await api("GET", "/me");
             await importOldData();
             const [state, discover] = await Promise.all([api("GET", "/state"), api("GET", "/discover")]);
             setData({ ...state, discover });
-        } catch (e) { setError(e.message); }
-    }, []);
+            setUser(me.name);
+            enrich();
+        } catch (e) {
+            if (e.status === 401) setUser(null);
+            else setError(e.message);
+        }
+    }, [enrich]);
 
     useEffect(() => { load(); }, [load]);
 
@@ -79,7 +111,8 @@ export function StoreProvider({ children }) {
                 setError("");
                 return true;
             } catch (e) {
-                setError(e.message);
+                if (e.status === 401) signedOut();
+                else setError(e.message);
                 return false;
             }
         });
@@ -87,14 +120,29 @@ export function StoreProvider({ children }) {
         return run;
     };
 
+    function signedOut() {
+        setData(null);
+        setUser(null);
+        setError("");
+    }
+
     const actions = {
-        addBook: ({ title, author, pages, color, genre }) => send("POST", "/books", { title, author, pages, color, genre }),
+        addBook: async ({ title, author, pages, color, genre, olKey, coverId }) => {
+            const ok = await send("POST", "/books", { title, author, pages, color, genre, olKey, coverId });
+            if (ok) enrich();
+            return ok;
+        },
         updateBook: (id, changes) => send("PATCH", `/books/${id}`, { ...changes, date: dayKey() }),
         removeBook: (id) => send("DELETE", `/books/${id}`),
         logMinutes: (minutes) => send("POST", "/log", { minutes, date: dayKey() }),
         setGoal: (goal) => send("PUT", "/goal", { goal }),
+        signOut: async () => {
+            try { await api("POST", "/logout", {}); signedOut(); }
+            catch (e) { setError(e.message); }
+        },
     };
 
+    if (user === null) return <Login onDone={load} />;
     if (!data) {
         return (
             <div className="boot" role="status">
@@ -105,7 +153,7 @@ export function StoreProvider({ children }) {
     }
 
     return (
-        <Ctx.Provider value={{ ...data, ...actions }}>
+        <Ctx.Provider value={{ ...data, ...actions, user, signedOut }}>
             {children}
             {error && (
                 <div className="toast" role="alert">
@@ -113,5 +161,45 @@ export function StoreProvider({ children }) {
                 </div>
             )}
         </Ctx.Provider>
+    );
+}
+
+function Login({ onDone }) {
+    const [joining, setJoining] = useState(false);
+    const [error, setError] = useState("");
+    const [busy, setBusy] = useState(false);
+
+    async function submit(e) {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        setBusy(true);
+        setError("");
+        try {
+            await api("POST", joining ? "/register" : "/login", { name: f.get("name"), password: f.get("password") });
+            await onDone();
+        } catch (err) {
+            setError(err.message);
+        }
+        setBusy(false);
+    }
+
+    return (
+        <div className="boot">
+            <form className="paper login" onSubmit={submit}>
+                <h1>READBACK AI</h1>
+                <p>{joining ? "Create your private library." : "Sign in to your library."}</p>
+                <label>Name<input name="name" autoComplete="username" required maxLength="40" /></label>
+                <label>Password, 8 characters or more
+                    <input name="password" type="password" autoComplete={joining ? "new-password" : "current-password"} required minLength="8" maxLength="200" />
+                </label>
+                {error && <p className="reader-error" role="alert">{error}</p>}
+                <div className="row">
+                    <button disabled={busy}>{joining ? "Create account" : "Sign in"}</button>
+                    <button type="button" className="ghost" onClick={() => { setJoining(!joining); setError(""); }}>
+                        {joining ? "I have an account" : "New here? Create one"}
+                    </button>
+                </div>
+            </form>
+        </div>
     );
 }

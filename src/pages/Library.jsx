@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { useStore } from "../store.jsx";
-import { BookDialog, Cover, Spine, Shelf, shelfNames } from "../ui.jsx";
+import { BookDialog, BookSearch, Cover, Spine, Shelf, shelfNames } from "../ui.jsx";
 
 const colors = ["#7A2632", "#5E6B3B", "#3F3A52", "#8A5A36", "#2F4A45"];
 const types = {
     all: { name: "All books", of: () => "Everything" },
     status: { name: "Reading status", of: (b) => shelfNames[b.status] },
+    collection: { name: "Collection", of: (b) => b.collection || "Not in a collection" },
     genre: { name: "Genre", of: (b) => b.genre || "No genre yet" },
     author: { name: "Author", of: (b) => b.author },
     rating: { name: "Stars", of: (b) => (b.rating ? "★".repeat(b.rating) : "Not rated") },
@@ -26,7 +27,7 @@ function useSaved(key, fallback) {
 }
 
 function exportCsv(books) {
-    const columns = ["title", "author", "genre", "format", "status", "page", "pages", "rating", "startedOn", "finishedOn", "quote", "review"];
+    const columns = ["title", "author", "collection", "genre", "format", "status", "page", "pages", "rating", "startedOn", "finishedOn", "quote", "review"];
     // A leading quote mark stops spreadsheets running text as a formula.
     const cell = (v) => `"${String(v ?? "").replace(/^[=+\-@\t\r]/, "'$&").replaceAll('"', '""')}"`;
     const csv = [columns, ...books.map((b) => columns.map((c) => b[c]))].map((row) => row.map(cell).join(",")).join("\r\n");
@@ -121,8 +122,10 @@ export default function Library() {
                 <button className="add-shelf" onClick={() => setShelves([...shelves, { id: Date.now(), type: "genre" }])}>+ Add a shelf</button>
             </div>
 
+            <BookSearch />
+
             <form className="paper add" onSubmit={submit}>
-                <h3>Add a book</h3>
+                <h3>Add a book by hand</h3>
                 <input name="title" placeholder="Title" aria-label="Title" required pattern=".*\S.*" maxLength="200" />
                 <input name="author" placeholder="Author" aria-label="Author" required pattern=".*\S.*" maxLength="200" />
                 <input name="genre" placeholder="Genre (optional)" aria-label="Genre" maxLength="60" />

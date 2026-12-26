@@ -20,7 +20,11 @@ Single server, as you would deploy it:
 
     server/index.js     starts the server
     server/app.js       API routes and validation
-    server/reader.js    AI Reader: PDF text and Sarvam summaries
+    server/auth.js      accounts and sign-in
+    server/documents.js document library, summaries and chat routes
+    server/reader.js    PDF text, prompts and Sarvam calls
+    server/speech.js    audiobook sentences, chapters, Sarvam speech
+    server/openlibrary.js  covers and book details
     server/db.js        database tables and starter books
     server/catalog.js   Discover shelves (sample content)
     src/store.jsx       talks to the API
@@ -28,24 +32,58 @@ Single server, as you would deploy it:
 Data is saved in `server/data/readback.db`. Delete that file to start over.
 Settings: `PORT`, `DB_FILE`, `HOST`, `SARVAM_API_KEY`. They can go in a `.env` file.
 
+## Accounts
+
+Each account has its own books, reading log, daily goal, documents and chat. The first account created takes over anything saved before accounts existed. There is no password reset yet.
+
+## Open Library
+
+Covers, descriptions and book search come from [Open Library](https://openlibrary.org). Titles, authors and searches are sent to it, and the browser loads cover images from it.
+
 ## AI Reader
 
-Upload a PDF (up to 50 MB) and get a summary written by Sarvam AI. It needs `SARVAM_API_KEY`, and sends the book's text to Sarvam. Scanned PDFs without selectable text aren't supported, and summaries aren't saved.
+- Upload PDFs (up to 50 MB each) into your private document library and group them in collections.
+- Ask questions about one, several or all of them, and get a summary of one or a comparison of several.
+- Citations open the cited page. The model can still misread a page, so check what matters.
+- Your place in each document is saved.
+
+Summaries and chat need `SARVAM_API_KEY`, and send text from your documents to Sarvam AI. Chat finds pages by matching words, so ask with words likely to appear in the document. Scanned PDFs without selectable text aren't supported. PDFs are stored in the database, which is not encrypted.
+
+## Listen to Book
+
+Each document has a **Listen to Book** button that opens a player on the AI Reader page, with voice, language, speed, chapters and a highlighted sentence that follows the audio. Your place and settings are saved per document.
+
+- Speech uses Sarvam Bulbul v3, one sentence at a time. Choosing a language other than the text's script translates each sentence first (Sarvam Mayura). Both cost Sarvam credits.
+- Generated audio is saved in the database, so replaying a sentence in the same voice and language costs nothing. The database grows as you listen.
+- Chapters come from the PDF's table of contents, then from "Chapter N" page headings, and otherwise are blocks of ten pages.
 
 ## API (all under /api)
 
+Everything except register, login and logout needs a signed-in session.
+
 | Method | Path | Body |
 | --- | --- | --- |
-| GET | /state, /discover | |
-| POST | /books | title, author, pages, color? |
-| PATCH | /books/:id | status, page, genre, format, rating, review, quote, date |
+| POST | /register, /login | name, password |
+| POST | /logout | |
+| GET | /me, /state, /discover, /openlibrary?q= | |
+| POST | /books | title, author, pages, color?, genre?, olKey?, coverId? |
+| POST | /books/enrich | looks up covers for the next 2 books |
+| PATCH | /books/:id | status, page, genre, collection, format, rating, review, quote, date |
 | DELETE | /books/:id | |
 | POST | /log | minutes, date |
 | PUT | /goal | goal |
-| POST | /ai-reader | the PDF itself, as `application/pdf`; replies with JSON lines |
 | POST | /import | data saved by the old browser-only version |
+| GET | /documents | lists documents and chat |
+| POST | /documents?name=&collection= | the PDF itself, as `application/pdf` |
+| PATCH | /documents/:id | collection, lastPage, listenPage, listenSentence, voice, language, speed |
+| DELETE | /documents/:id, /chat | |
+| GET | /documents/:id/pages/:page, /documents/:id/file | |
+| POST | /documents/:id/summary | again?; replies with JSON lines |
+| POST | /summary | documentIds; replies with JSON lines |
+| POST | /chat | question, documentIds |
+| GET | /documents/:id/chapters, /documents/:id/pages/:page/sentences | |
+| POST | /documents/:id/audio | page, sentence, language, voice |
 
-## Not included yet
+## Before putting it online
 
-- **Logins.** One shared library, so the server only listens on your own computer. Add accounts before putting it online.
-- **Reading assistant.** The buttons are still "Coming soon"; they aren't connected to the AI yet.
+The server only listens on your own computer by default. To host it, put it behind HTTPS and add limits on sign-ups, uploads and AI use.

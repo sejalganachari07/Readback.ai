@@ -3,6 +3,13 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password TEXT NOT NULL,
+  goal INTEGER NOT NULL DEFAULT 20
+);
+CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS books (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL, author TEXT NOT NULL,
@@ -12,44 +19,115 @@ CREATE TABLE IF NOT EXISTS books (
   color TEXT NOT NULL DEFAULT '#7A2632',
   finishedOn TEXT
 );
-CREATE TABLE IF NOT EXISTS log (day TEXT PRIMARY KEY, minutes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS documents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  pages INTEGER NOT NULL,
+  collection TEXT NOT NULL DEFAULT '',
+  lastPage INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL DEFAULT '',
+  file BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS clips (
+  doc INTEGER NOT NULL, page INTEGER NOT NULL, sentence INTEGER NOT NULL,
+  language TEXT NOT NULL, voice TEXT NOT NULL,
+  spoken TEXT NOT NULL, audio TEXT NOT NULL,
+  PRIMARY KEY (doc, page, sentence, language, voice)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS doc_pages USING fts5(text, doc UNINDEXED, page UNINDEXED);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL
+);
 `;
 
 // Columns added after the first release; older databases get them on start.
+// user_id is empty for books saved before accounts existed.
 const EXTRA = {
     genre: "TEXT NOT NULL DEFAULT ''", format: "TEXT NOT NULL DEFAULT 'Physical'",
     rating: "INTEGER NOT NULL DEFAULT 0", startedOn: "TEXT",
     review: "TEXT NOT NULL DEFAULT ''", quote: "TEXT NOT NULL DEFAULT ''",
+    user_id: "INTEGER", collection: "TEXT NOT NULL DEFAULT ''",
+    olKey: "TEXT", coverId: "INTEGER", year: "INTEGER", about: "TEXT NOT NULL DEFAULT ''",
+    olChecked: "INTEGER NOT NULL DEFAULT 0",
 };
+
+// Listening position and player settings, kept apart from the reading position.
+const LISTENING = {
+    listenPage: "INTEGER NOT NULL DEFAULT 0", listenSentence: "INTEGER NOT NULL DEFAULT 0",
+    voice: "TEXT NOT NULL DEFAULT ''", language: "TEXT NOT NULL DEFAULT ''", speed: "REAL NOT NULL DEFAULT 1",
+    chapters: "TEXT",
+};
+
+const columns = (db, table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+
+export function transaction(db, work) {
+    db.exec("BEGIN");
+    try {
+        const result = work();
+        db.exec("COMMIT");
+        return result;
+    } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+    }
+}
 
 export function openDb(file) {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     const db = new DatabaseSync(file);
     db.exec(SCHEMA);
-    const have = db.prepare("PRAGMA table_info(books)").all().map((c) => c.name);
-    for (const [name, type] of Object.entries(EXTRA)) {
-        if (!have.includes(name)) db.exec(`ALTER TABLE books ADD COLUMN ${name} ${type}`);
+    for (const [table, wanted] of [["books", EXTRA], ["documents", LISTENING]]) {
+        const have = columns(db, table);
+        for (const [name, type] of Object.entries(wanted)) {
+            if (!have.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+        }
     }
 
-    // Starter shelf, added once on a brand new database.
-    if (!db.prepare("SELECT 1 FROM settings WHERE key = 'goal'").get()) {
-        const add = db.prepare("INSERT INTO books (title, author, pages, page, status, color) VALUES (?,?,?,?,?,?)");
-        add.run("Pride and Prejudice", "Jane Austen", 432, 120, "reading", "#7A2632");
-        add.run("Jane Eyre", "Charlotte Brontë", 500, 0, "next", "#5E6B3B");
-        add.run("Dracula", "Bram Stoker", 418, 0, "want", "#3F3A52");
-        add.run("Emma", "Jane Austen", 474, 474, "done", "#8A5A36");
-        db.exec("UPDATE books SET genre = CASE title WHEN 'Dracula' THEN 'Gothic' ELSE 'Classics' END");
-        db.prepare("INSERT INTO settings VALUES ('goal', '20')").run();
+    // The reading log is kept per user; old rows stay unowned (user_id 0) until claimed.
+    const log = columns(db, "log");
+    if (!log.includes("user_id")) {
+        transaction(db, () => {
+            if (log.length) db.exec("ALTER TABLE log RENAME TO log_old");
+            db.exec("CREATE TABLE log (user_id INTEGER NOT NULL, day TEXT NOT NULL, minutes INTEGER NOT NULL, PRIMARY KEY (user_id, day))");
+            if (log.length) db.exec("INSERT INTO log SELECT 0, day, minutes FROM log_old; DROP TABLE log_old");
+        });
     }
     return db;
 }
 
-export function readState(db) {
-    const all = (sql) => db.prepare(sql).all().map((row) => ({ ...row }));
+const STARTERS = [
+    ["Pride and Prejudice", "Jane Austen", 432, 120, "reading", "#7A2632", "Classics"],
+    ["Jane Eyre", "Charlotte Brontë", 500, 0, "next", "#5E6B3B", "Classics"],
+    ["Dracula", "Bram Stoker", 418, 0, "want", "#3F3A52", "Gothic"],
+    ["Emma", "Jane Austen", 474, 474, "done", "#8A5A36", "Classics"],
+];
+
+// The first account takes over anything saved before accounts existed. Everyone else gets the starter shelf.
+export function setUpLibrary(db, userId) {
+    const first = db.prepare("SELECT min(id) AS id FROM users").get().id === userId;
+    if (first) {
+        const claimed = db.prepare("UPDATE books SET user_id = ? WHERE user_id IS NULL").run(userId).changes;
+        db.prepare("UPDATE log SET user_id = ? WHERE user_id = 0").run(userId);
+        const goal = db.prepare("SELECT value FROM settings WHERE key = 'goal'").get();
+        if (goal) db.prepare("UPDATE users SET goal = ? WHERE id = ?").run(Number(goal.value), userId);
+        if (claimed || goal) return;
+    }
+    const add = db.prepare("INSERT INTO books (title, author, pages, page, status, color, genre, user_id) VALUES (?,?,?,?,?,?,?,?)");
+    for (const starter of STARTERS) add.run(...starter, userId);
+}
+
+const BOOK_COLUMNS = "id, title, author, pages, page, status, color, finishedOn, genre, format, rating, startedOn, review, quote, collection, olKey, coverId, year, about, olChecked";
+
+export function readState(db, userId) {
+    const all = (sql) => db.prepare(sql).all(userId).map((row) => ({ ...row }));
     return {
-        goal: Number(db.prepare("SELECT value FROM settings WHERE key = 'goal'").get().value),
-        log: Object.fromEntries(all("SELECT * FROM log").map((r) => [r.day, r.minutes])),
-        books: all("SELECT * FROM books ORDER BY id"),
+        goal: db.prepare("SELECT goal FROM users WHERE id = ?").get(userId).goal,
+        log: Object.fromEntries(all("SELECT day, minutes FROM log WHERE user_id = ?").map((r) => [r.day, r.minutes])),
+        books: all(`SELECT ${BOOK_COLUMNS} FROM books WHERE user_id = ? ORDER BY id`),
     };
 }

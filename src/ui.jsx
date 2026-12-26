@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useStore } from "./store.jsx";
+import { api, useStore } from "./store.jsx";
 
 export const percent = (b) => Math.round((b.page / b.pages) * 100);
 export const shelfNames = { reading: "Currently Reading", next: "Up Next", want: "Want to Read", done: "Completed" };
@@ -15,6 +15,8 @@ export const Icon = ({ name }) => (
     <svg className="icon" viewBox="0 0 24 24" aria-hidden="true"><path d={paths[name]} /></svg>
 );
 
+export const coverUrl = (id, size = "M") => `https://covers.openlibrary.org/b/id/${id}-${size}.jpg?default=false`;
+
 export function Cover({ book, onClick }) {
     const Tag = onClick ? "button" : "div";
     return (
@@ -22,6 +24,8 @@ export function Cover({ book, onClick }) {
             <b>{book.title}</b>
             <i aria-hidden="true">❦</i>
             <small>{book.author}</small>
+            {/* Sits over the drawn cover, which shows through if there is no picture. */}
+            {book.coverId && <img key={book.coverId} src={coverUrl(book.coverId)} alt="" loading="lazy" onError={(e) => e.target.remove()} />}
             {book.status === "reading" && <span className="ribbon">{percent(book)}%</span>}
         </Tag>
     );
@@ -74,11 +78,13 @@ const dateText = (d) => (d ? new Date(`${d}T00:00`).toLocaleDateString("en", { d
 
 function Notes({ book, save }) {
     const [genre, setGenre] = useState(book.genre);
+    const [collection, setCollection] = useState(book.collection);
     const [quote, setQuote] = useState(book.quote);
     const [review, setReview] = useState(book.review);
-    const changed = genre !== book.genre || quote !== book.quote || review !== book.review;
+    const changed = collection !== book.collection || genre !== book.genre || quote !== book.quote || review !== book.review;
     return (
-        <form onSubmit={(e) => { e.preventDefault(); save({ genre, quote, review }); }}>
+        <form onSubmit={(e) => { e.preventDefault(); save({ genre, collection, quote, review }); }}>
+            <label>Collection<input value={collection} maxLength="60" placeholder="e.g. Book club" onChange={(e) => setCollection(e.target.value)} /></label>
             <label>Genre<input value={genre} maxLength="60" onChange={(e) => setGenre(e.target.value)} /></label>
             <label>Favourite quote<textarea rows="2" value={quote} maxLength="500" onChange={(e) => setQuote(e.target.value)} /></label>
             <label>My review<textarea rows="3" value={review} maxLength="2000" onChange={(e) => setReview(e.target.value)} /></label>
@@ -106,7 +112,9 @@ export function BookDialog({ id, onClose }) {
                 <Cover book={book} />
                 <div>
                     <h2>{book.title}</h2>
-                    <p>{book.author}, {book.pages} pages</p>
+                    <p>{book.author}, {book.pages} pages{book.year ? `, first published ${book.year}` : ""}</p>
+                    {book.about && <p className="about">{book.about}</p>}
+                    {book.olKey && <p><a href={`https://openlibrary.org${book.olKey}`} target="_blank" rel="noreferrer">View on Open Library</a></p>}
                     <div className="stars" role="group" aria-label="Rating">
                         {[1, 2, 3, 4, 5].map((n) => (
                             <button key={n} className={n <= book.rating ? "on" : ""} aria-label={`${n} stars`} aria-pressed={n === book.rating}
@@ -146,5 +154,84 @@ export function BookDialog({ id, onClose }) {
                 </div>
             </div>
         </dialog>
+    );
+}
+
+// Looks for a free PDF only when asked, as it takes a few requests.
+function FreePdf({ olKey }) {
+    const [url, setUrl] = useState(undefined);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+
+    async function find() {
+        setBusy(true);
+        setError("");
+        try { setUrl((await api("GET", `/openlibrary/pdf?key=${encodeURIComponent(olKey)}`)).url); }
+        catch (err) { setError(err.message); }
+        setBusy(false);
+    }
+
+    if (url) return <a href={url} target="_blank" rel="noreferrer">⬇ Download PDF</a>;
+    if (url === null) return <small>No PDF found. Try the Open Library page.</small>;
+    return (
+        <>
+            <button type="button" className="ghost" disabled={busy} onClick={find}>{busy ? "Looking…" : "Get free PDF"}</button>
+            {error && <small role="alert">{error}</small>}
+        </>
+    );
+}
+
+// Search openlibrary.org and add a result to your shelves.
+export function BookSearch() {
+    const { books, addBook } = useStore();
+    const [query, setQuery] = useState("");
+    const [results, setResults] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+
+    async function search(e) {
+        e.preventDefault();
+        if (!query.trim()) return;
+        setBusy(true);
+        setError("");
+        try { setResults(await api("GET", `/openlibrary?q=${encodeURIComponent(query.trim())}`)); }
+        catch (err) { setError(err.message); setResults(null); }
+        setBusy(false);
+    }
+
+    function add(e, found) {
+        e.preventDefault();
+        const pages = Number(new FormData(e.target).get("pages"));
+        addBook({ ...found, pages, color: "#3F3A52", genre: "" });
+    }
+
+    return (
+        <section className="paper search">
+            <h3>Find a book on Open Library</h3>
+            <form className="row" onSubmit={search}>
+                <input type="search" value={query} maxLength="200" placeholder="Title, author or ISBN" aria-label="Search Open Library" onChange={(e) => setQuery(e.target.value)} />
+                <button disabled={busy}>{busy ? "Searching…" : "Search"}</button>
+            </form>
+            {error && <p className="reader-error" role="alert">{error}</p>}
+            {results && !results.length && <p>No books matched that search.</p>}
+            <ul>
+                {results?.map((r) => {
+                    const owned = books.some((b) => b.title.toLowerCase() === r.title.toLowerCase() && b.author.toLowerCase() === r.author.toLowerCase());
+                    return (
+                        <li key={r.olKey}>
+                            <Cover book={{ ...r, color: "#3F3A52" }} />
+                            <form onSubmit={(e) => add(e, r)}>
+                                <b>{r.title}</b>
+                                <span>{r.author}{r.year ? `, ${r.year}` : ""}</span>
+                                <label>Pages<input name="pages" type="number" min="1" max="100000" defaultValue={r.pages ?? ""} required disabled={owned} /></label>
+                                <button className="gold" disabled={owned}>{owned ? "On your shelf" : "Want to read"}</button>
+                                <a href={`https://openlibrary.org${r.olKey}`} target="_blank" rel="noreferrer">View on Open Library</a>
+                                {r.free ? <FreePdf olKey={r.olKey} /> : <small>No free download</small>}
+                            </form>
+                        </li>
+                    );
+                })}
+            </ul>
+        </section>
     );
 }

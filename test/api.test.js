@@ -1,22 +1,21 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { createApp } from "../server/app.js";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openDb } from "../server/db.js";
+import { start, signUp } from "./helpers.js";
 
-let server, base;
+const found = { olKey: "/works/OL1W", coverId: 7, year: 1813, about: "A novel.", genre: "Romance" };
+const openLibrary = { search: async () => [{ title: "Emma", ...found }], lookup: async () => found, pdf: async () => "https://archive.org/download/emma/emma.pdf" };
+
+let server, base, call;
 before(async () => {
-    server = createApp(openDb(":memory:")).listen(0, "127.0.0.1");
-    await new Promise((r) => server.once("listening", r));
-    base = `http://127.0.0.1:${server.address().port}/api`;
+    ({ server, base } = await start({ openLibrary }));
+    ({ call } = await signUp(base, "Asha"));
 });
 after(() => server.close());
-
-const call = async (method, path, body) => {
-    const res = await fetch(base + path, {
-        method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body),
-    });
-    return [res.status, await res.json()];
-};
 
 test("starts with the four starter books and a 20 minute goal", async () => {
     const [status, s] = await call("GET", "/state");
@@ -63,4 +62,53 @@ test("saves rating and notes, and stamps the start date", async () => {
     assert.equal(status, 200);
     assert.deepEqual([s.books[1].rating, s.books[1].format, s.books[1].status], [4, "Ebook", "reading"]);
     assert.equal((await call("PATCH", "/books/2", { rating: 6 }))[0], 400);
+});
+
+test("needs a signed-in user, and a right password", async () => {
+    assert.equal((await fetch(`${base}/state`)).status, 401);
+    const login = (password) => fetch(`${base}/login`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "asha", password }),
+    });
+    assert.equal((await login("wrong password")).status, 401);
+    const res = await login("long enough");
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("set-cookie"), /HttpOnly; SameSite=Strict/);
+});
+
+test("keeps each account's library private", async () => {
+    const other = await signUp(base, "Ravi");
+    const [, s] = await other.call("GET", "/state");
+    assert.equal(s.books.length, 4);
+    assert.deepEqual([s.log, s.goal], [{}, 20]);
+    assert.equal((await other.call("PATCH", "/books/1", { page: 1 }))[0], 404);
+    assert.equal((await other.call("DELETE", "/books/1"))[0], 404);
+});
+
+test("fills in covers and details from Open Library", async () => {
+    const [, s] = await call("POST", "/books/enrich", {});
+    assert.deepEqual([s.books[0].coverId, s.books[0].about, s.books[0].genre], [7, "A novel.", "Classics"]);
+    assert.equal((await call("GET", "/openlibrary?q=emma"))[1][0].coverId, 7);
+    assert.match((await call("GET", "/openlibrary/pdf?key=/works/OL1W"))[1].url, /emma\.pdf$/);
+    assert.equal((await call("GET", "/openlibrary/pdf?key=../etc"))[0], 400);
+});
+
+test("the first account takes over data saved before accounts existed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "readback-"));
+    const file = join(dir, "old.db");
+    const old = new DatabaseSync(file);
+    old.exec(`CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, author TEXT NOT NULL, pages INTEGER NOT NULL,
+                page INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'want', color TEXT NOT NULL DEFAULT '#7A2632', finishedOn TEXT);
+              CREATE TABLE log (day TEXT PRIMARY KEY, minutes INTEGER NOT NULL);
+              CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+              INSERT INTO books (title, author, pages) VALUES ('Kim', 'Rudyard Kipling', 300);
+              INSERT INTO log VALUES ('2026-12-01', 30);
+              INSERT INTO settings VALUES ('goal', '45');`);
+    old.close();
+    const db = openDb(file);
+    const upgraded = await start({ openLibrary }, db);
+    const [, s] = await (await signUp(upgraded.base, "Owner")).call("GET", "/state");
+    assert.deepEqual([s.books.map((b) => b.title), s.log, s.goal], [["Kim"], { "2026-12-01": 30 }, 45]);
+    upgraded.server.close();
+    db.close();
+    rmSync(dir, { recursive: true });
 });

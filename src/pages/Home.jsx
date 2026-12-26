@@ -114,11 +114,8 @@ export default function Home() {
             <div className="grid">
                 <section className="paper">
                     <h3>Reading assistant</h3>
-                    <p>Coming soon.</p>
-                    <div className="row">
-                        <button disabled>Summarise where I left off</button>
-                        <button disabled>Quiz me on my chapter</button>
-                    </div>
+                    <p>Upload your own PDFs, then ask questions and get summaries with page citations.</p>
+                    <Link to="/ai-reader">Open AI Reader</Link>
                 </section>
             </div>
 
