@@ -1,26 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { activityOf, dayKey } from "./progress.js";
 
-export const dayKey = (d = new Date()) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-
-export function bestStreak(log) {
-    let best = 0, run = 0, last = 0;
-    for (const day of Object.keys(log).filter((d) => log[d]).sort()) {
-        const n = Date.parse(day) / 86400000;
-        run = n - last === 1 ? run + 1 : 1;
-        last = n;
-        best = Math.max(best, run);
-    }
-    return best;
-}
-
-export function streak(log) {
-    const d = new Date();
-    if (!log[dayKey(d)]) d.setDate(d.getDate() - 1); // today can still be saved
-    let n = 0;
-    while (log[dayKey(d)]) { n++; d.setDate(d.getDate() - 1); }
-    return n;
-}
+// Dates, streaks and totals live in progress.js so they can be tested without a browser.
+export { bestStreak, dayKey, streak } from "./progress.js";
 
 export async function api(method, path, body) {
     let res;
@@ -135,7 +117,14 @@ export function StoreProvider({ children }) {
         updateBook: (id, changes) => send("PATCH", `/books/${id}`, { ...changes, date: dayKey() }),
         removeBook: (id) => send("DELETE", `/books/${id}`),
         logMinutes: (minutes) => send("POST", "/log", { minutes, date: dayKey() }),
-        setGoal: (goal) => send("PUT", "/goal", { goal }),
+        // A finished reading session: minutes read, and the page you reached.
+        finishSession: (bookId, minutes, endPage) => send("POST", "/sessions", { bookId, minutes, endPage, date: dayKey() }),
+        // Seconds of audiobook played. Kept apart from reading time.
+        logListening: (seconds) => send("POST", "/listen", { seconds, date: dayKey() }),
+        // Daily and/or monthly goal, in minutes.
+        setGoals: (goals) => send("PUT", "/goal", { ...goals, date: dayKey() }),
+        setGoal: (goal) => send("PUT", "/goal", { goal, date: dayKey() }),
+        scratchCard: (id) => send("POST", `/rewards/${id}/scratch`, {}),
         signOut: async () => {
             try { await api("POST", "/logout", {}); signedOut(); }
             catch (e) { setError(e.message); }
@@ -153,7 +142,7 @@ export function StoreProvider({ children }) {
     }
 
     return (
-        <Ctx.Provider value={{ ...data, ...actions, user, signedOut }}>
+        <Ctx.Provider value={{ ...data, activity: activityOf(data), ...actions, user, signedOut }}>
             {children}
             {error && (
                 <div className="toast" role="alert">

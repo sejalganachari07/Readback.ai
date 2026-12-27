@@ -22,12 +22,14 @@ Single server, as you would deploy it:
     server/app.js       API routes and validation
     server/auth.js      accounts and sign-in
     server/documents.js document library, summaries and chat routes
+    server/progress.js  reading sessions, listening time, scratch cards
     server/reader.js    PDF text, prompts and Sarvam calls
     server/speech.js    audiobook sentences, chapters, Sarvam speech
     server/openlibrary.js  covers and book details
     server/db.js        database tables and starter books
     server/catalog.js   Discover shelves (sample content)
     src/store.jsx       talks to the API
+    src/progress.js     streaks, periods and chart totals (tested without a browser)
 
 Data is saved in `server/data/readback.db`. Delete that file to start over.
 Settings: `PORT`, `DB_FILE`, `HOST`, `SARVAM_API_KEY`. They can go in a `.env` file.
@@ -56,6 +58,17 @@ A full-height chat in the menu. Pick which books to ask (all of them by default)
 
 The Discover page is no longer in the menu. Search Open Library from the Library page; the Discover page is still at `#/discover`.
 
+## Progress
+
+The Progress page shows reading and listening apart, for **This Month**, **Last 7 Days** or **This Year**. The cards, insights and chart all follow the period you pick, and the percentages compare with the same stretch of the period before.
+
+- **Reading sessions.** Pick a book and press **Start reading**. The timer keeps going if you reload the page. **Finish session** asks how many minutes and which page you reached, then adds the time and pages, moves the book on, and updates your streak. Reaching the last page marks the book as read.
+- **Listening time** is counted by the audiobook player from audio that was really playing, and sent every 20 seconds and when you pause or close it. It is tracked on its own and does not count towards reading goals.
+- **Streaks** count any day with reading, listening or pages read. Today can still be saved, so a quiet morning doesn't break yesterday's streak.
+- **Goals.** The monthly goal (default 600 minutes) and the daily goal (default 20) are both editable under **Edit Goal**, and count reading minutes only.
+- **Scratch cards.** Meeting the daily goal on a day, or the monthly goal in a month, earns one scratch card for it. Scratch the gold to reveal a book from the Discover shelves that you don't already have, with its cover, title and author, and add it to your shelf. A card is never earned twice for the same day or month, and lowering a goal below what you've already read earns its card straight away.
+- Saving a page from a book's dialog also counts as pages read, but only going forward.
+
 ## Listen to Book
 
 Each document has a **Listen to Book** button that opens a player on the AI Reader page, with voice, language, speed, chapters and a highlighted sentence that follows the audio. Your place and settings are saved per document.
@@ -78,7 +91,10 @@ Everything except register, login and logout needs a signed-in session.
 | PATCH | /books/:id | status, page, genre, collection, format, rating, review, quote, date |
 | DELETE | /books/:id | |
 | POST | /log | minutes, date |
-| PUT | /goal | goal |
+| POST | /sessions | bookId, minutes, endPage?, date: a finished reading session |
+| POST | /listen | seconds, date: audiobook time actually played |
+| PUT | /goal | goal?, monthlyGoal?, date? |
+| POST | /rewards/:id/scratch | marks a scratch card as scratched |
 | POST | /import | data saved by the old browser-only version |
 | GET | /documents | lists documents and chat |
 | POST | /documents?name=&collection= | the PDF itself, as `application/pdf` |

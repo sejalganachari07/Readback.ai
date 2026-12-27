@@ -5,19 +5,15 @@ import { discover } from "./catalog.js";
 import { createAuth } from "./auth.js";
 import { readState, transaction } from "./db.js";
 import { documentRoutes } from "./documents.js";
-import { check, int, optional, text } from "./http.js";
+import { check, day, int, optional, text } from "./http.js";
 import { createOpenLibrary } from "./openlibrary.js";
+import { awardGoals, progressRoutes } from "./progress.js";
 import { askSarvam } from "./reader.js";
 import { sarvamSpeech } from "./speech.js";
 
 const STATUSES = ["reading", "next", "want", "done"];
 const FORMATS = ["Physical", "Ebook", "Audiobook"];
 
-// The browser sends its own calendar day, so a server in another time zone can't shift streaks.
-const day = (v) => {
-    check(typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)), "date must be YYYY-MM-DD");
-    return v;
-};
 const color = (v) => (/^#[0-9a-f]{6}$/i.test(v) ? v : "#7A2632");
 
 // Ids from Open Library are only kept when they look right.
@@ -125,9 +121,19 @@ export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary
 
         if (status === "reading" && book.status !== "reading" && (!book.startedOn || book.status === "done")) next.startedOn = date === undefined ? null : day(date);
 
-        const saved = ["status", "page", "finishedOn", "startedOn", "genre", "format", "rating", "review", "quote", "collection"];
-        db.prepare(`UPDATE books SET ${saved.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`)
-            .run(...saved.map((c) => next[c]), book.id);
+        // Moving forward through a book counts as pages read that day.
+        const read = page !== undefined && book.status !== "done" ? next.page - book.page : 0;
+        if (read > 0) next.lastReadAt = new Date().toISOString();
+
+        const saved = ["status", "page", "finishedOn", "startedOn", "genre", "format", "rating", "review", "quote", "collection", "lastReadAt"];
+        transaction(db, () => {
+            db.prepare(`UPDATE books SET ${saved.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`)
+                .run(...saved.map((c) => next[c]), book.id);
+            if (read > 0 && date !== undefined) {
+                db.prepare(`INSERT INTO log (user_id, day, minutes, pages) VALUES (?, ?, 0, ?)
+                            ON CONFLICT(user_id, day) DO UPDATE SET pages = pages + excluded.pages`).run(req.user.id, day(date), read);
+            }
+        });
         send(res);
     });
 
@@ -139,15 +145,21 @@ export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary
 
     api.post("/log", (req, res) => {
         const minutes = int(req.body?.minutes, "minutes", 1, 1440);
-        db.prepare(`INSERT INTO log VALUES (?, ?, ?)
+        const date = day(req.body.date);
+        db.prepare(`INSERT INTO log (user_id, day, minutes) VALUES (?, ?, ?)
                     ON CONFLICT(user_id, day) DO UPDATE SET minutes = min(1440, minutes + excluded.minutes)`)
-            .run(req.user.id, day(req.body.date), minutes);
+            .run(req.user.id, date, minutes);
+        awardGoals(db, req.user.id, date);
         send(res);
     });
 
     api.put("/goal", (req, res) => {
-        const goal = int(req.body?.goal, "goal", 1, 1440);
-        db.prepare("UPDATE users SET goal = ? WHERE id = ?").run(goal, req.user.id);
+        const body = req.body ?? {};
+        check(body.goal !== undefined || body.monthlyGoal !== undefined, "Nothing to change");
+        if (body.goal !== undefined) db.prepare("UPDATE users SET goal = ? WHERE id = ?").run(int(body.goal, "goal", 1, 1440), req.user.id);
+        if (body.monthlyGoal !== undefined) db.prepare("UPDATE users SET monthlyGoal = ? WHERE id = ?").run(int(body.monthlyGoal, "monthlyGoal", 1, 100000), req.user.id);
+        // Lowering a goal below what has already been read earns its card straight away.
+        if (body.date !== undefined) awardGoals(db, req.user.id, day(body.date));
         send(res);
     });
 
@@ -172,13 +184,14 @@ export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary
                     Math.min(Math.max(Math.trunc(b.page) || 0, 0), pages), b.status, color(b.color),
                     b.finishedOn ? day(b.finishedOn) : null, me);
             }
-            for (const [d, m] of Object.entries(old.log ?? {})) db.prepare("INSERT INTO log VALUES (?,?,?)").run(me, day(d), int(m, "minutes", 0, 1e6));
+            for (const [d, m] of Object.entries(old.log ?? {})) db.prepare("INSERT INTO log (user_id, day, minutes) VALUES (?,?,?)").run(me, day(d), int(m, "minutes", 0, 1e6));
             if (old.goal) db.prepare("UPDATE users SET goal = ? WHERE id = ?").run(int(old.goal, "goal", 1, 1e6), me);
             db.prepare("INSERT INTO settings VALUES ('imported', '1')").run();
         });
         send(res);
     });
 
+    api.use(progressRoutes(db, send));
     api.use(documentRoutes(db, { ask, speech }));
     api.use((req, res) => res.status(404).json({ error: "Not found" }));
     app.use("/api", api);

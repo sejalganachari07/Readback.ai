@@ -6,7 +6,7 @@
     "dev": "node scripts/dev.js",
     "build": "vite build",
     "start": "node server/index.js",
-    "test": "node --test test/api.test.js test/reader.test.js"
+    "test": "node --test test/api.test.js test/reader.test.js test/progress.api.test.js test/progress.test.js"
   },
   "dependencies": {
     "express": "^5.3.0",

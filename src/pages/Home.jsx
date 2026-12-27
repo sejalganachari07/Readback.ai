@@ -24,7 +24,7 @@ function Stepper({ book }) {
 }
 
 export default function Home() {
-    const { books, log, goal, discover, logMinutes } = useStore();
+    const { books, log, goal, discover, logMinutes, activity } = useStore();
     const [openId, setOpenId] = useState(null);
     const [which, setWhich] = useState(0);
     const reading = books.filter((b) => b.status === "reading");
@@ -40,7 +40,7 @@ export default function Home() {
     });
     const finished = books.filter((b) => b.status === "done").sort((a, b) => (b.finishedOn || "").localeCompare(a.finishedOn || ""));
     const today = log[dayKey()] || 0;
-    const days = streak(log);
+    const days = streak(activity); // reading or listening on a day keeps the streak
     const recommended = discover[0].books.filter((r) => !books.some((b) => b.title === r.title));
 
     return (
@@ -84,11 +84,11 @@ export default function Home() {
                     <h3>Today's reading</h3>
                     <p className="big">{today}<span> of {goal} minutes</span></p>
                     <progress value={Math.min(today, goal)} max={goal} aria-label="Daily goal progress" />
-                    <p>{today >= goal ? "Goal met. Lovely." : `${goal - today} minutes to go.`} Streak: {days} {days === 1 ? "day" : "days"}, best {bestStreak(log)}.</p>
+                    <p>{today >= goal ? "Goal met. Lovely." : `${goal - today} minutes to go.`} Streak: {days} {days === 1 ? "day" : "days"}, best {bestStreak(activity)}.</p>
                     <ol className="week">
                         {week.map((d) => (
-                            <li key={d.key} className={log[d.key] ? "on" : ""} aria-label={`${d.label}: ${log[d.key] || 0} minutes`}>
-                                <i aria-hidden="true">{log[d.key] ? "✓" : ""}</i>{d.label}
+                            <li key={d.key} className={activity[d.key] ? "on" : ""} aria-label={`${d.label}: ${log[d.key] || 0} minutes read${activity[d.key] ? ", active" : ""}`}>
+                                <i aria-hidden="true">{activity[d.key] ? "✓" : ""}</i>{d.label}
                             </li>
                         ))}
                     </ol>

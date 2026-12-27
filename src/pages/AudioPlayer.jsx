@@ -10,7 +10,7 @@ const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 const capital = (s) => s[0].toUpperCase() + s.slice(1);
 
 export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk }) {
-    const { logMinutes, signedOut } = useStore();
+    const { logListening, signedOut } = useStore();
     const [page, setPage] = useState(start ?? (doc.listenPage || doc.lastPage || 1));
     const [index, setIndex] = useState(start && start !== doc.listenPage ? 0 : doc.listenSentence);
     const [loaded, setLoaded] = useState({ page: 0, sentences: [] });
@@ -21,7 +21,10 @@ export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk
     const [playing, setPlaying] = useState(false);
     const [waiting, setWaiting] = useState(false);
     const [spoken, setSpoken] = useState(null);
-    const [heard, setHeard] = useState(0); // seconds listened and not yet added to today's goal
+    const [heard, setHeard] = useState(0); // seconds played while this player has been open
+    const unsent = useRef(0); // seconds played and not yet sent to your listening time
+    const report = useRef(logListening);
+    report.current = logListening;
     const [error, setError] = useState("");
     const audio = useRef(null);
     audio.current ??= new Audio();
@@ -119,9 +122,22 @@ export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk
 
     useEffect(() => {
         if (!playing || waiting) return;
-        const timer = setInterval(() => setHeard((s) => s + 1), 1000);
+        const timer = setInterval(() => {
+            setHeard((s) => s + 1);
+            if (++unsent.current >= 20) sendListening();
+        }, 1000);
         return () => clearInterval(timer);
     }, [playing, waiting]);
+
+    // Listening time is counted from audio that was really playing, and tracked apart from reading.
+    // It goes to the server every 20 seconds, when you pause, and when the player closes.
+    function sendListening() {
+        const seconds = unsent.current;
+        unsent.current = 0;
+        if (seconds > 0) report.current(seconds);
+    }
+    useEffect(() => { if (!playing) sendListening(); }, [playing]);
+    useEffect(() => sendListening, []);
 
     useEffect(() => {
         if (moved.current && loaded.page === page) onSave({ listenPage: page, listenSentence: at, voice, language, speed });
@@ -143,7 +159,6 @@ export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk
         setError("");
         setPlaying(!playing);
     };
-    const minutes = Math.floor(heard / 60);
     const percent = Math.round(((page - 1 + (sentences.length ? at / sentences.length : 0)) / doc.pages) * 100);
 
     return (
@@ -203,12 +218,8 @@ export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk
                     <div className="row">
                         <button className="quiet" onClick={() => { setPlaying(false); onRead(page); }}>Read this page</button>
                         <button className="quiet" onClick={onAsk}>Ask about this book</button>
-                        {minutes > 0 && (
-                            <button className="quiet" onClick={async () => (await logMinutes(minutes)) && setHeard((s) => s - minutes * 60)}>
-                                Add {minutes} min to today's goal
-                            </button>
-                        )}
                     </div>
+                    <p className="heard"><small>Listening time is tracked for you{heard >= 60 ? `: ${Math.floor(heard / 60)} min this time` : ""}. See it on Progress.</small></p>
                     <p><small>Each line is sent to Sarvam AI to be spoken, and uses your Sarvam credits. Lines you've already heard are replayed from your library.</small></p>
                 </div>
             </div>

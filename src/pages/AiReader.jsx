@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, dayKey, useStore } from "../store.jsx";
+import { listened, streak } from "../progress.js";
 import { OFFLINE, useDocuments } from "../documents.jsx";
 import { Viewer } from "../reader-ui.jsx";
 import AudioPlayer from "./AudioPlayer.jsx";
@@ -17,7 +18,7 @@ async function upload(file, collection, signal) {
 
 // Listening only: add a PDF, press Listen to Book. Summaries and questions are in Ask your Book.
 export default function AiReader() {
-    const { log, goal, logMinutes } = useStore();
+    const { listenLog, activity } = useStore();
     const { docs, setDocs, select, refresh, update, problem, loadError } = useDocuments();
     const location = useLocation();
     const navigate = useNavigate();
@@ -29,7 +30,7 @@ export default function AiReader() {
     const [error, setError] = useState("");
     const job = useRef(null);
     const fileInput = useRef(null);
-    const today = log[dayKey()] || 0;
+    const today = listenLog[dayKey()] || 0;
 
     const fail = (e) => setError(problem(e));
 
@@ -120,9 +121,9 @@ export default function AiReader() {
             )}
 
             <div className="paper goal-strip">
-                <span>Today: <b>{today}</b> of {goal} minutes{today >= goal ? ", goal met" : ""}</span>
-                <progress value={Math.min(today, goal)} max={goal} aria-label="Daily goal progress" />
-                {[5, 10, 20].map((m) => <button key={m} onClick={() => logMinutes(m)}>Log {m} min</button>)}
+                <span>Listened today: <b>{listened(today)}</b>. Streak: <b>{streak(activity)} {streak(activity) === 1 ? "day" : "days"}</b>.</span>
+                <span><small>Tracked automatically while audio plays, and kept apart from your reading time.</small></span>
+                <Link to="/progress">See Progress</Link>
             </div>
 
             {busy && (

@@ -37,6 +37,18 @@ CREATE TABLE IF NOT EXISTS clips (
   PRIMARY KEY (doc, page, sentence, language, voice)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS doc_pages USING fts5(text, doc UNINDEXED, page UNINDEXED);
+-- A scratch card earned by meeting a goal: one per user per day or month.
+CREATE TABLE IF NOT EXISTS rewards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('day','month')),
+  period TEXT NOT NULL,
+  title TEXT NOT NULL, author TEXT NOT NULL,
+  pages INTEGER NOT NULL, color TEXT NOT NULL, genre TEXT NOT NULL DEFAULT '',
+  olKey TEXT, coverId INTEGER,
+  scratched INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (user_id, kind, period)
+);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL,
@@ -53,8 +65,12 @@ const EXTRA = {
     review: "TEXT NOT NULL DEFAULT ''", quote: "TEXT NOT NULL DEFAULT ''",
     user_id: "INTEGER", collection: "TEXT NOT NULL DEFAULT ''",
     olKey: "TEXT", coverId: "INTEGER", year: "INTEGER", about: "TEXT NOT NULL DEFAULT ''",
-    olChecked: "INTEGER NOT NULL DEFAULT 0",
+    olChecked: "INTEGER NOT NULL DEFAULT 0", lastReadAt: "TEXT",
 };
+
+// Monthly goal, in minutes. Daily pages read and seconds listened sit beside the reading minutes in the log.
+const PROGRESS = { monthlyGoal: "INTEGER NOT NULL DEFAULT 600" };
+const LOGGED = { pages: "INTEGER NOT NULL DEFAULT 0", listen: "INTEGER NOT NULL DEFAULT 0" };
 
 // Listening position and player settings, kept apart from the reading position.
 const LISTENING = {
@@ -81,21 +97,21 @@ export function openDb(file) {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     const db = new DatabaseSync(file);
     db.exec(SCHEMA);
-    for (const [table, wanted] of [["books", EXTRA], ["documents", LISTENING]]) {
-        const have = columns(db, table);
-        for (const [name, type] of Object.entries(wanted)) {
-            if (!have.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
-        }
-    }
-
     // The reading log is kept per user; old rows stay unowned (user_id 0) until claimed.
     const log = columns(db, "log");
     if (!log.includes("user_id")) {
         transaction(db, () => {
             if (log.length) db.exec("ALTER TABLE log RENAME TO log_old");
             db.exec("CREATE TABLE log (user_id INTEGER NOT NULL, day TEXT NOT NULL, minutes INTEGER NOT NULL, PRIMARY KEY (user_id, day))");
-            if (log.length) db.exec("INSERT INTO log SELECT 0, day, minutes FROM log_old; DROP TABLE log_old");
+            if (log.length) db.exec("INSERT INTO log (user_id, day, minutes) SELECT 0, day, minutes FROM log_old; DROP TABLE log_old");
         });
+    }
+
+    for (const [table, wanted] of [["books", EXTRA], ["documents", LISTENING], ["users", PROGRESS], ["log", LOGGED]]) {
+        const have = columns(db, table);
+        for (const [name, type] of Object.entries(wanted)) {
+            if (!have.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+        }
     }
     return db;
 }
@@ -121,13 +137,21 @@ export function setUpLibrary(db, userId) {
     for (const starter of STARTERS) add.run(...starter, userId);
 }
 
-const BOOK_COLUMNS = "id, title, author, pages, page, status, color, finishedOn, genre, format, rating, startedOn, review, quote, collection, olKey, coverId, year, about, olChecked";
+const BOOK_COLUMNS = "id, title, author, pages, page, status, color, finishedOn, genre, format, rating, startedOn, review, quote, collection, olKey, coverId, year, about, olChecked, lastReadAt";
 
 export function readState(db, userId) {
     const all = (sql) => db.prepare(sql).all(userId).map((row) => ({ ...row }));
+    const days = all("SELECT day, minutes, pages, listen FROM log WHERE user_id = ?");
+    // Per day: reading minutes (log), pages read (pagesLog) and seconds listened (listenLog), kept apart.
+    const by = (field) => Object.fromEntries(days.filter((r) => r[field]).map((r) => [r.day, r[field]]));
+    const user = db.prepare("SELECT goal, monthlyGoal FROM users WHERE id = ?").get(userId);
     return {
-        goal: db.prepare("SELECT goal FROM users WHERE id = ?").get(userId).goal,
-        log: Object.fromEntries(all("SELECT day, minutes FROM log WHERE user_id = ?").map((r) => [r.day, r.minutes])),
+        goal: user.goal,
+        monthlyGoal: user.monthlyGoal,
+        log: Object.fromEntries(days.map((r) => [r.day, r.minutes])),
+        pagesLog: by("pages"),
+        listenLog: by("listen"),
         books: all(`SELECT ${BOOK_COLUMNS} FROM books WHERE user_id = ? ORDER BY id`),
+        rewards: all("SELECT id, kind, period, title, author, pages, color, genre, olKey, coverId, scratched FROM rewards WHERE user_id = ? ORDER BY id DESC LIMIT 40"),
     };
 }
