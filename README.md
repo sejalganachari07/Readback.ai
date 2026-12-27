@@ -43,11 +43,17 @@ Covers, descriptions and book search come from [Open Library](https://openlibrar
 ## AI Reader
 
 - Upload PDFs (up to 50 MB each) into your private document library and group them in collections.
-- Ask questions about one, several or all of them, and get a summary of one or a comparison of several.
-- Citations open the cited page. The model can still misread a page, so check what matters.
+- Read a page, get a summary of one document or a comparison of several, and listen to any of them.
 - Your place in each document is saved.
+- Questions live in **Ask your Book** (below). AI Reader and Ask your Book share the same uploaded documents.
 
 Summaries and chat need `SARVAM_API_KEY`, and send text from your documents to Sarvam AI. Chat finds pages by matching words, so ask with words likely to appear in the document. Scanned PDFs without selectable text aren't supported. PDFs are stored in the database, which is not encrypted.
+
+## Ask your Book
+
+A full-height chat in the menu. Pick which books to ask (all of them by default), type a question and press Enter. The conversation is kept, and **New chat** clears it. Citations open the cited page, and **Listen from here** jumps to the player. The **Ask** button on a document in AI Reader opens the chat for just that book.
+
+The Discover page is no longer in the menu. Search Open Library from the Library page; the Discover page is still at `#/discover`.
 
 ## Listen to Book
 

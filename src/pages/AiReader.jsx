@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { api, dayKey, useStore } from "../store.jsx";
+import { OFFLINE, useDocuments } from "../documents.jsx";
+import { Reply, Viewer } from "../reader-ui.jsx";
 import AudioPlayer from "./AudioPlayer.jsx";
 
 const MAX_MB = 50;
-const OFFLINE = "Can't reach the library server. Check that it's running.";
 
 // The server replies with one JSON message per line: progress, then the summary or an error.
 async function streamSummary(path, body, signal, onProgress) {
@@ -33,93 +35,23 @@ async function upload(file, collection, signal) {
     return data;
 }
 
-// Shows the small part of Markdown that replies use, with page citations as buttons.
-function Reply({ text, docs, onCite }) {
-    const inline = (line) => line.split(/(\*\*.+?\*\*|\[D\d+ p\.\s?\d+\])/g).map((part, i) => {
-        if (i % 2 === 0) return part;
-        const cite = part.match(/^\[D(\d+) p\.\s?(\d+)\]$/);
-        if (!cite) return <b key={i}>{inline(part.slice(2, -2))}</b>;
-        const doc = docs.find((d) => d.id === Number(cite[1]));
-        const page = Number(cite[2]);
-        if (!doc || page < 1 || page > doc.pages) return <small key={i}>(removed document, p. {page})</small>;
-        return (
-            <button key={i} type="button" className="cite" title={`${doc.name}, page ${page}`} onClick={() => onCite(doc.id, page)}>
-                {doc.name.length > 24 ? `${doc.name.slice(0, 22)}…` : doc.name}, p. {page}
-            </button>
-        );
-    });
-
-    const blocks = [];
-    for (const line of text.split("\n").map((l) => l.trim()).filter(Boolean)) {
-        const heading = line.match(/^#{1,6}\s+(.*)/);
-        const bullet = line.match(/^[-*]\s+(.*)/);
-        if (heading) blocks.push({ type: "h", text: heading[1] });
-        else if (!bullet) blocks.push({ type: "p", text: line });
-        else if (blocks.at(-1)?.type === "ul") blocks.at(-1).items.push(bullet[1]);
-        else blocks.push({ type: "ul", items: [bullet[1]] });
-    }
-    return blocks.map((b, i) => {
-        if (b.type === "h") return <h3 key={i}>{inline(b.text)}</h3>;
-        if (b.type === "p") return <p key={i}>{inline(b.text)}</p>;
-        return <ul key={i}>{b.items.map((t, j) => <li key={j}>{inline(t)}</li>)}</ul>;
-    });
-}
-
-// One page of a document. Looking at a page saves it as your place.
-function Viewer({ doc, page, onPage, onListen, onClose }) {
-    const ref = useRef(null);
-    const [text, setText] = useState(null);
-
-    useEffect(() => { ref.current?.showModal(); }, []);
-    useEffect(() => {
-        let current = true;
-        setText(null);
-        api("GET", `/documents/${doc.id}/pages/${page}`)
-            .then((data) => current && setText(data.text || "This page has no selectable text."))
-            .catch((e) => current && setText(e.message));
-        return () => { current = false; };
-    }, [doc.id, page]);
-
-    return (
-        <dialog ref={ref} className="modal" onClose={onClose} aria-label={doc.name}>
-            <h2>{doc.name}</h2>
-            <p className="tag">Page {page} of {doc.pages}</p>
-            <progress value={page} max={doc.pages} aria-label="Reading progress" />
-            <p className="page-text">{text ?? "Loading…"}</p>
-            <div className="row">
-                <button className="ghost" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous page</button>
-                <button className="ghost" disabled={page >= doc.pages} onClick={() => onPage(page + 1)}>Next page</button>
-                <a href={`/api/documents/${doc.id}/file#page=${page}`} target="_blank" rel="noreferrer">Open the PDF here</a>
-                <button className="ghost" onClick={() => { onListen(page); ref.current.close(); }}>Listen from here</button>
-                <button onClick={() => ref.current.close()}>Close</button>
-            </div>
-        </dialog>
-    );
-}
-
 export default function AiReader() {
-    const { log, goal, logMinutes, signedOut } = useStore();
-    const [docs, setDocs] = useState(null);
-    const [messages, setMessages] = useState([]);
-    const [selected, setSelected] = useState([]);
-    const [question, setQuestion] = useState("");
+    const { log, goal, logMinutes } = useStore();
+    const { docs, setDocs, selected, setSelected, select, refresh, update, problem, loadError } = useDocuments();
+    const location = useLocation();
+    const navigate = useNavigate();
     const [files, setFiles] = useState([]);
     const [collection, setCollection] = useState("");
     const [busy, setBusy] = useState(""); // what is happening right now
     const [shown, setShown] = useState(null); // the summary on screen
     const [view, setView] = useState(null);
     const [listening, setListening] = useState(null); // { id, start, key }
-    const questionBox = useRef(null);
     const [error, setError] = useState("");
     const job = useRef(null);
-    const chat = useRef(null);
     const fileInput = useRef(null);
     const today = log[dayKey()] || 0;
 
-    const fail = (e) => {
-        if (e.status === 401) signedOut();
-        else setError(e instanceof TypeError ? OFFLINE : e.message);
-    };
+    const fail = (e) => setError(problem(e));
 
     // Runs one slow task at a time, with a way to cancel it.
     async function run(label, task) {
@@ -132,15 +64,19 @@ export default function AiReader() {
         setBusy("");
     }
 
-    const refresh = () => api("GET", "/documents").then((data) => { setDocs(data.documents); setMessages(data.messages); }).catch(fail);
-
-    useEffect(() => { refresh(); return () => job.current?.abort(); }, []);
-    useEffect(() => { chat.current?.scrollTo(0, chat.current.scrollHeight); }, [messages]);
+    useEffect(() => {
+        refresh();
+        // "Listen from here" in Ask your Book sends you here with the player to start.
+        const want = location.state?.listen;
+        if (want) {
+            setListening({ id: want.id, start: want.start, key: Date.now() });
+            navigate(location.pathname, { replace: true, state: null });
+        }
+        return () => job.current?.abort();
+    }, []);
 
     const chosen = (docs ?? []).filter((d) => selected.includes(d.id));
-    const asking = chosen.length ? chosen : docs ?? [];
     const groups = [...new Set((docs ?? []).map((d) => d.collection))];
-    const select = (ids, on) => setSelected((s) => (on ? [...new Set([...s, ...ids])] : s.filter((id) => !ids.includes(id))));
 
     function choose(e) {
         const picked = [...e.target.files];
@@ -182,22 +118,7 @@ export default function AiReader() {
         });
     }
 
-    function ask(e) {
-        e.preventDefault();
-        if (!question.trim()) return;
-        run("Looking through the pages…", async (signal) => {
-            const res = await fetch("/api/chat", {
-                method: "POST", signal, headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ question: question.trim(), documentIds: asking.slice(0, 100).map((d) => d.id) }),
-            });
-            const data = await res.json().catch(() => null);
-            if (!res.ok || !data) throw Object.assign(new Error(data?.error || OFFLINE), { status: res.status });
-            setMessages(data.messages);
-            setQuestion("");
-        });
-    }
-
-    const change = (doc, body) => api("PATCH", `/documents/${doc.id}`, body).then((d) => setDocs(d.documents)).catch(fail);
+    const change = (doc, body) => update(doc, body).catch(fail);
 
     function open(id, page) {
         const doc = docs.find((d) => d.id === id);
@@ -225,16 +146,12 @@ export default function AiReader() {
         setListening({ id, start, key: Date.now() });
         window.scrollTo({ top: 0, behavior: "smooth" });
     };
-    function askAbout(id) {
-        setSelected([id]);
-        questionBox.current.focus();
-        questionBox.current.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
+    const askAbout = (id) => navigate("/ask", { state: { docId: id } });
 
     return (
         <>
             <h1>AI Reader</h1>
-            <p className="lede">Your private documents. Ask questions, get summaries, and jump to the page behind each point, or sit back and listen.</p>
+            <p className="lede">Your private documents. Listen to them, read a page, or get a summary. To chat with a book, use Ask your Book.</p>
 
             {heard && (
                 <AudioPlayer key={listening.key} doc={heard} start={listening.start} onClose={() => setListening(null)}
@@ -253,7 +170,7 @@ export default function AiReader() {
                     <button className="ghost" onClick={() => job.current.abort()}>Cancel</button>
                 </div>
             )}
-            {error && <p className="reader-error" role="alert">{error}</p>}
+            {(error || loadError) && <p className="reader-error" role="alert">{error || loadError}</p>}
 
             <div className="grid">
                 <div className="stack">
@@ -273,6 +190,7 @@ export default function AiReader() {
                         <h3>My documents</h3>
                         {docs === null && <p>Loading…</p>}
                         {docs?.length === 0 && <p>Add a PDF to start.</p>}
+                        {docs?.length > 1 && <p><small>Tick books to summarise them together, or to choose which ones Ask your Book reads.</small></p>}
                         {groups.map((group) => {
                             const list = docs.filter((d) => d.collection === group);
                             return (
@@ -294,6 +212,7 @@ export default function AiReader() {
                                                 <div className="row">
                                                     <button onClick={() => open(d.id, d.lastPage || 1)}>{d.lastPage ? "Continue" : "Read"}</button>
                                                     <button className="listen" onClick={() => listen(d.id)}>🎧 Listen to Book</button>
+                                                    <button className="ghost" onClick={() => askAbout(d.id)}>Ask</button>
                                                     <button className="ghost" disabled={Boolean(busy)} onClick={() => summarise(d)}>{d.summary ? "Show summary" : "Summarise"}</button>
                                                     <button className="ghost" onClick={() => move(d)}>Collection</button>
                                                     <button className="ghost" onClick={() => remove(d)}>Delete</button>
@@ -314,32 +233,9 @@ export default function AiReader() {
 
                 <div className="stack">
                     <section className="paper">
-                        <h3>Ask your documents</h3>
-                        <p><small>
-                            {!docs?.length ? "Add a document first."
-                                : chosen.length ? `Asking ${chosen.length} selected.` : "Asking all your documents. Tick some to narrow it."}
-                            {" "}Text from them is sent to Sarvam AI.
-                        </small></p>
-                        {messages.length > 0 && (
-                            <div className="chat" ref={chat} aria-live="polite">
-                                {messages.map((m) => (
-                                    <div key={m.id} className={m.role === "user" ? "mine" : ""}>
-                                        {m.role === "user" ? m.content : <Reply text={m.content} docs={docs ?? []} onCite={open} />}
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                        <form onSubmit={ask}>
-                            <label>Your question
-                                <textarea ref={questionBox} rows="3" value={question} maxLength="1000" onChange={(e) => setQuestion(e.target.value)} />
-                            </label>
-                            <div className="row">
-                                <button disabled={!asking.length || !question.trim() || Boolean(busy)}>Ask</button>
-                                {messages.length > 0 && (
-                                    <button type="button" className="ghost" onClick={() => confirm("Clear this conversation?") && api("DELETE", "/chat").then(() => setMessages([])).catch(fail)}>Clear chat</button>
-                                )}
-                            </div>
-                        </form>
+                        <h3>Ask your Book</h3>
+                        <p>Chat with your uploaded PDFs. Every answer links to the pages it came from.</p>
+                        <button disabled={!docs?.length} onClick={() => navigate("/ask")}>Open the chat</button>
                     </section>
 
                     {shown && (

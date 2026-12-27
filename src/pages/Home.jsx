@@ -102,13 +102,13 @@ export default function Home() {
                 {finished.slice(0, 8).map((b) => <Cover key={b.id} book={b} onClick={() => setOpenId(b.id)} />)}
             </Shelf>
 
-            <Shelf title="Next on your list" empty="Add books from Discover to fill this shelf.">
+            <Shelf title="Next on your list" empty="Search for a book in your Library to fill this shelf.">
                 {[...books.filter((b) => b.status === "next" || b.status === "want")]
                     .map((b) => <Cover key={b.id} book={b} onClick={() => setOpenId(b.id)} />)}
             </Shelf>
 
             <Shelf title="Recommended books" empty="You have every recommendation already.">
-                {recommended.map((b) => <Link key={b.title} to="/discover" aria-label={`${b.title}, find it in Discover`}><Cover book={b} /></Link>)}
+                {recommended.map((b) => <Link key={b.title} to="/discover" aria-label={`${b.title}, see more like it`}><Cover book={b} /></Link>)}
             </Shelf>
 
             <div className="grid">

@@ -8,6 +8,7 @@ const paths = {
     home: "M4 11 12 4l8 7M6 10v10h12V10M10 20v-6h4v6",
     library: "M5 4v16M9 4v16M13 5l5 15M3 20h18",
     discover: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.5 8.5l-2 5-5 2 2-5z",
+    chat: "M4 5h16v11H9.5L5 20v-4H4zM8 9h8M8 12h5",
     progress: "M5 5h14v15H5zM5 9h14M9 3v4M15 3v4M9 14l2 2 4-4",
     reader: "M6 3h8l4 4v14H6zM14 3v4h4M12 10l1 3 3 1-3 1-1 3-1-3-3-1 3-1z",
 };
