@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { markWelcome } from "./welcome.jsx";
 import { activityOf, dayKey } from "./progress.js";
 
 // Dates, streaks and totals live in progress.js so they can be tested without a browser.
@@ -165,6 +166,7 @@ function Login({ onDone }) {
         setError("");
         try {
             await api("POST", joining ? "/register" : "/login", { name: f.get("name"), password: f.get("password") });
+            markWelcome();
             await onDone();
         } catch (err) {
             setError(err.message);
@@ -175,6 +177,7 @@ function Login({ onDone }) {
     return (
         <div className="boot">
             <form className="paper login" onSubmit={submit}>
+                <img className="logo big" src={`${import.meta.env.BASE_URL}logo.webp`} alt="" />
                 <h1>READBACK AI</h1>
                 <p>{joining ? "Create your private library." : "Sign in to your library."}</p>
                 <label>Name<input name="name" autoComplete="username" required maxLength="40" /></label>

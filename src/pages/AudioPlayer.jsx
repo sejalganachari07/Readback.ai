@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useStore } from "../store.jsx";
+import { Cassette } from "../ui.jsx";
 
 const LANGUAGES = {
     "en-IN": "English", "hi-IN": "Hindi", "bn-IN": "Bengali", "gu-IN": "Gujarati", "kn-IN": "Kannada", "ml-IN": "Malayalam",
@@ -9,7 +10,7 @@ const VOICES = ["shubh", "ritu", "priya", "aditya", "neha", "rahul", "pooja", "r
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 const capital = (s) => s[0].toUpperCase() + s.slice(1);
 
-export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk }) {
+export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk, onSpin }) {
     const { logListening, signedOut } = useStore();
     const [page, setPage] = useState(start ?? (doc.listenPage || doc.lastPage || 1));
     const [index, setIndex] = useState(start && start !== doc.listenPage ? 0 : doc.listenSentence);
@@ -115,6 +116,10 @@ export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk
         return () => { live = false; setWaiting(false); };
     }, [playing, key, loaded]);
 
+    // Lets the page header turn its record while this one plays.
+    const turning = playing && !waiting;
+    useEffect(() => { onSpin?.(turning); return () => onSpin?.(false); }, [turning]);
+
     useEffect(() => {
         audio.current.onended = () => step(1);
         audio.current.playbackRate = speed;
@@ -164,7 +169,7 @@ export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk
     return (
         <section className="player" aria-label={`Audiobook: ${doc.name}`}>
             <header>
-                <div className={`record${playing && !waiting ? " spinning" : ""}`} aria-hidden="true">❦</div>
+                <Cassette doc={doc} spinning={playing && !waiting} />
                 <div>
                     <p className="eyebrow">Listening</p>
                     <h2>{doc.name}</h2>

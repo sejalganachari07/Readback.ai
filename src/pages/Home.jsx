@@ -115,7 +115,7 @@ export default function Home() {
                 <section className="paper">
                     <h3>Reading assistant</h3>
                     <p>Upload your own PDFs, then ask questions and get summaries with page citations.</p>
-                    <Link to="/ai-reader">Open AI Reader</Link>
+                    <Link to="/ai-reader">Open The Listening Room</Link>
                 </section>
             </div>
 

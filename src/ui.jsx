@@ -16,6 +16,8 @@ const paths = {
     calendar: "M5 6h14v14H5zM5 10h14M9 4v4M15 4v4",
     target: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 11.5v1",
     pencil: "M4 20l4-1 11-11-3-3L5 16zM14 7l3 3",
+    sun: "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+    moon: "M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z",
     gift: "M4 10h16v10H4zM3 7h18v3H3zM12 7v13M12 7C10 3 6 4 7 7M12 7c2-4 6-3 5 0",
     progress: "M5 5h14v15H5zM5 9h14M9 3v4M15 3v4M9 14l2 2 4-4",
     reader: "M6 3h8l4 4v14H6zM14 3v4h4M12 10l1 3 3 1-3 1-1 3-1-3-3-1 3-1z",
@@ -242,5 +244,60 @@ export function BookSearch() {
                 })}
             </ul>
         </section>
+    );
+}
+
+// Cassette looks borrowed from real tapes: shell, label paper and stripe colours.
+const TAPES = [
+    { shell: "#26211d", dark: "#171310", paper: "#f1e3bf", stripe: "#e0a02c", tag: "C-90" },
+    { shell: "#e6d8b5", dark: "#cdbd96", paper: "#f6ecd2", stripe: "#a3302b", tag: "C60" },
+    { shell: "#24201c", dark: "#15110e", paper: "#f1e3bf", stripe: "#4f8a5c", tag: "90" },
+    { shell: "#a9a39a", dark: "#7f7a72", paper: "#efe1bd", stripe: "#2b7f86", tag: "90", clear: true },
+    { shell: "#24201c", dark: "#15110e", paper: "#f1e3bf", stripe: "#35709c", tag: "90" },
+    { shell: "#e8d5ad", dark: "#cfba8e", paper: "#f5e9cc", stripe: "#d9552d", tag: "C-90" },
+    { shell: "#22201f", dark: "#131110", paper: "#efe0bb", stripe: "#6e4a99", tag: "SA 90" },
+    { shell: "#26211d", dark: "#171310", paper: "#f1e3bf", stripe: "#a3302b", tag: "LH-EI 90" },
+    { shell: "#b9b4ab", dark: "#8c877f", paper: "#f1e3bf", stripe: "#1d1a17", tag: "D90", clear: true },
+];
+
+function tapeFor(doc) {
+    const key = String(doc?.id ?? doc?.name ?? "");
+    let h = 0;
+    for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return TAPES[(doc?.id != null && Number.isInteger(doc.id) ? doc.id : h) % TAPES.length];
+}
+
+// A cassette for a book. The reels turn while `spinning` is true.
+export function Cassette({ doc, spinning = false, className = "" }) {
+    const t = tapeFor(doc);
+    const title = (doc?.name ?? "Mix tape").replace(/\s+/g, " ");
+    const name = title.length > 22 ? `${title.slice(0, 21)}…` : title;
+    const reel = (cx) => (
+        <g className="reel" key={cx} transform={`translate(${cx} 55)`}>
+            <g className="turn">
+                <circle r="11" fill="#f4efe4" />
+                <path d="M0-10V10M-8.7-5 8.7 5M-8.7 5 8.7-5" stroke="#3a3128" strokeWidth="2.4" />
+                <circle r="4.5" fill="#f4efe4" stroke="#3a3128" strokeWidth="1.4" />
+            </g>
+        </g>
+    );
+    return (
+        <svg className={`cassette${spinning ? " spinning" : ""} ${className}`.trim()} viewBox="0 0 200 130" role="img" aria-label={`Cassette: ${title}`}>
+            <rect x="2" y="2" width="196" height="126" rx="10" fill={t.shell} stroke={t.dark} strokeWidth="2" opacity={t.clear ? .92 : 1} />
+            <rect x="16" y="12" width="168" height="68" rx="4" fill={t.paper} />
+            <text x="24" y="27" fontSize="10" fontWeight="700" fill="#3a3128">A</text>
+            <text x="100" y="28" textAnchor="middle" fontSize="11" fontStyle="italic" fill="#3a3128" fontFamily="'Segoe Script','Brush Script MT',cursive">{name}</text>
+            <path d="M34 34H184M34 41H184" stroke="#3a312833" />
+            <rect x="16" y="68" width="168" height="12" fill={t.stripe} />
+            <text x="22" y="77.5" fontSize="7" fontWeight="700" fill="#fff" opacity=".9">{t.tag}</text>
+            <rect x="46" y="38" width="108" height="34" rx="17" fill="#2b2119" />
+            <rect x="84" y="49" width="32" height="12" fill="#6b4a32" opacity=".8" />
+            {reel(72)}{reel(128)}
+            <polygon points="54,96 146,96 156,126 44,126" fill={t.dark} />
+            <circle cx="70" cy="111" r="3.5" fill={t.shell} /><circle cx="130" cy="111" r="3.5" fill={t.shell} />
+            <rect x="92" y="105" width="16" height="12" rx="2" fill={t.shell} />
+            <circle cx="10" cy="10" r="2.4" fill={t.dark} /><circle cx="190" cy="10" r="2.4" fill={t.dark} />
+            <circle cx="10" cy="120" r="2.4" fill={t.dark} /><circle cx="190" cy="120" r="2.4" fill={t.dark} />
+        </svg>
     );
 }

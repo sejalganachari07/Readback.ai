@@ -64,13 +64,13 @@ function splitText(text) {
 export function planParts(text) {
     if (text.replace(/\s/g, "").length < 200) throw fail(422, "No readable text found. Scanned PDFs made of images aren't supported yet.");
     const parts = splitText(text);
-    if (parts.length > MAX_PARTS) throw fail(413, "That book is too long for AI Reader. Try splitting the PDF.");
+    if (parts.length > MAX_PARTS) throw fail(413, "That book is too long for The Listening Room. Try splitting the PDF.");
     return parts;
 }
 
 export async function askSarvam(system, user, signal) {
     const key = process.env.SARVAM_API_KEY;
-    if (!key) throw fail(503, "AI Reader needs SARVAM_API_KEY in your .env file. Add it and restart the server.");
+    if (!key) throw fail(503, "The Listening Room needs SARVAM_API_KEY in your .env file. Add it and restart the server.");
     const body = JSON.stringify({
         model: MODEL,
         messages: [{ role: "system", content: system }, { role: "user", content: user }],

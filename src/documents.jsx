@@ -7,7 +7,7 @@ const Documents = createContext(null);
 export const useDocuments = () => useContext(Documents);
 
 // The uploaded PDFs, the chat about them and which ones are ticked.
-// AI Reader (listen, read, summarise) and Ask your Book (chat) both use the same copy.
+// The Listening Room (listen, read, summarise) and Ask your Book (chat) both use the same copy.
 export function DocumentsProvider({ children }) {
     const { signedOut } = useStore();
     const [docs, setDocs] = useState(null);

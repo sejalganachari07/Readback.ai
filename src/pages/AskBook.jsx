@@ -22,7 +22,7 @@ export default function AskBook() {
     const job = useRef(null);
 
     useEffect(() => {
-        const only = location.state?.docId; // "Ask" on a document in AI Reader
+        const only = location.state?.docId; // "Ask" on a document in The Listening Room
         if (only) setSelected([only]);
         refresh();
         box.current?.focus();
@@ -152,8 +152,8 @@ export default function AskBook() {
                 {empty && (
                     <div className="welcome">
                         <h2>No books to ask about yet</h2>
-                        <p>Upload a PDF in AI Reader and it will be ready to chat with here.</p>
-                        <button onClick={() => navigate("/ai-reader")}>Go to AI Reader</button>
+                        <p>Upload a PDF in The Listening Room and it will be ready to chat with here.</p>
+                        <button onClick={() => navigate("/ai-reader")}>Go to The Listening Room</button>
                     </div>
                 )}
                 {docs?.length > 0 && !messages.length && !pending && (

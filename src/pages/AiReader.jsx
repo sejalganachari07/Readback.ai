@@ -5,6 +5,7 @@ import { listened, streak } from "../progress.js";
 import { OFFLINE, useDocuments } from "../documents.jsx";
 import { Viewer } from "../reader-ui.jsx";
 import AudioPlayer from "./AudioPlayer.jsx";
+import { Cassette } from "../ui.jsx";
 
 const MAX_MB = 50;
 
@@ -28,6 +29,7 @@ export default function AiReader() {
     const [view, setView] = useState(null);
     const [listening, setListening] = useState(null); // { id, start, key }
     const [error, setError] = useState("");
+    const [spinning, setSpinning] = useState(false); // the player is making sound
     const job = useRef(null);
     const fileInput = useRef(null);
     const today = listenLog[dayKey()] || 0;
@@ -111,11 +113,11 @@ export default function AiReader() {
 
     return (
         <>
-            <h1>AI Reader</h1>
+            <h1 className="room-title">The Listening Room <Cassette doc={heard} spinning={spinning} className="small" /></h1>
             <p className="lede">Your private documents, read aloud. Add a PDF and press Listen to Book. For summaries and questions, use Ask your Book.</p>
 
             {heard && (
-                <AudioPlayer key={listening.key} doc={heard} start={listening.start} onClose={() => setListening(null)}
+                <AudioPlayer key={listening.key} doc={heard} start={listening.start} onSpin={setSpinning} onClose={() => setListening(null)}
                     onSave={(body) => change(heard, body)} onRead={(page) => open(heard.id, page)}
                     onAsk={() => navigate("/ask", { state: { docId: heard.id } })} />
             )}
@@ -159,7 +161,7 @@ export default function AiReader() {
                                 <ul className="docs">
                                     {list.map((d) => (
                                         <li key={d.id}>
-                                            <strong>{d.name}</strong>
+                                            <div className="doc-head"><Cassette doc={d} className="tiny" /><strong>{d.name}</strong></div>
                                             <small>{d.pages} {d.pages === 1 ? "page" : "pages"}{d.listenPage ? `, listened up to page ${d.listenPage} (${Math.round((d.listenPage / d.pages) * 100)}%)` : ", not listened to yet"}</small>
                                             <progress value={d.listenPage} max={d.pages} aria-label={`Listening progress through ${d.name}`} />
                                             <div className="row">
