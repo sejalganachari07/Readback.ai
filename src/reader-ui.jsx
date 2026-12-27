@@ -1,5 +1,26 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./store.jsx";
+import { OFFLINE } from "./documents.jsx";
+
+// The server replies with one JSON message per line: progress, then the summary or an error.
+export async function streamSummary(path, body, signal, onProgress) {
+    const res = await fetch(`/api${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+    if (!res.ok) throw Object.assign(new Error((await res.json().catch(() => null))?.error || OFFLINE), { status: res.status });
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error("The connection closed before the summary was ready. Please try again.");
+        const lines = (buffer + value).split("\n");
+        buffer = lines.pop();
+        for (const line of lines.filter(Boolean)) {
+            const message = JSON.parse(line);
+            if (message.error) throw new Error(message.error);
+            if (message.summary) return message.summary;
+            onProgress(message);
+        }
+    }
+}
 
 // Shows the small part of Markdown that replies use, with page citations as buttons.
 export function Reply({ text, docs, onCite }) {

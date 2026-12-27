@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../store.jsx";
 import { OFFLINE, useDocuments } from "../documents.jsx";
-import { Reply, Viewer } from "../reader-ui.jsx";
+import { Reply, Viewer, streamSummary } from "../reader-ui.jsx";
 
 const IDEAS = ["Summarise the main ideas", "Who are the key people or characters?", "What are the most important takeaways?"];
 
@@ -14,6 +14,8 @@ export default function AskBook() {
     const [text, setText] = useState("");
     const [pending, setPending] = useState(null); // the question being answered
     const [error, setError] = useState("");
+    const [busy, setBusy] = useState(""); // what a summary is doing right now
+    const [shown, setShown] = useState(null); // the summary on screen
     const [view, setView] = useState(null);
     const thread = useRef(null);
     const box = useRef(null);
@@ -28,7 +30,7 @@ export default function AskBook() {
     }, []);
 
     // Keep the newest message in view, and let the box grow with what is typed.
-    useEffect(() => { thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: "smooth" }); }, [messages, pending]);
+    useEffect(() => { thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: "smooth" }); }, [messages, pending, shown, busy]);
     useEffect(() => {
         const el = box.current;
         if (!el) return;
@@ -40,12 +42,16 @@ export default function AskBook() {
     const all = docs ?? [];
     const picked = all.filter((d) => selected.includes(d.id));
     const asking = picked.length ? picked : all;
+    const one = asking.length === 1 ? asking[0] : null;
+    const working = Boolean(pending || busy);
+    const canSummarise = asking.length > 0 && asking.length <= 10;
+    const summaryLabel = one ? (one.summary ? "Show summary" : "Summarise this book") : `Summarise ${asking.length} books together`;
     const toggle = (id) => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
     async function send(e, preset) {
         e?.preventDefault();
         const question = (preset ?? text).trim();
-        if (!question || pending || !asking.length) return;
+        if (!question || working || !asking.length) return;
         setError("");
         setText("");
         setPending(question);
@@ -66,13 +72,46 @@ export default function AskBook() {
         setPending(null);
     }
 
+    // Runs one summary, with a way to cancel it.
+    async function summarise(task) {
+        const control = new AbortController();
+        job.current = control;
+        setError("");
+        try { await task(control.signal); }
+        catch (err) { if (!control.signal.aborted) setError(problem(err)); }
+        setBusy("");
+    }
+
+    function summariseBook(doc, again) {
+        if (doc.summary && !again) return setShown({ title: doc.name, text: doc.summary, doc });
+        setShown(null);
+        setBusy("Writing the summary…");
+        summarise(async (signal) => {
+            const text = await streamSummary(`/documents/${doc.id}/summary`, { again }, signal,
+                (p) => p.total > 1 && setBusy(`Read ${p.done} of ${p.total} parts`));
+            setShown({ title: doc.name, text, doc });
+            await refresh();
+        });
+    }
+
+    function summariseTogether(list) {
+        setShown(null);
+        setBusy("Summarising your books…");
+        summarise(async (signal) => {
+            const text = await streamSummary("/summary", { documentIds: list.map((d) => d.id) }, signal,
+                (p) => p.total && setBusy(p.done < p.total ? `Summarised ${p.done} of ${p.total} books` : "Comparing them…"));
+            setShown({ title: `Across ${list.length} books`, text });
+            await refresh();
+        });
+    }
+
     function onKey(e) {
         if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) send(e);
     }
 
     function clear() {
         if (!confirm("Start a new chat? This clears the conversation.")) return;
-        api("DELETE", "/chat").then(() => setMessages([])).catch((e) => setError(problem(e)));
+        api("DELETE", "/chat").then(() => { setMessages([]); setShown(null); }).catch((e) => setError(problem(e)));
     }
 
     function open(id, page) {
@@ -87,7 +126,13 @@ export default function AskBook() {
         <section className="ask" aria-label="Ask your Book">
             <header className="ask-head">
                 <h1>Ask your Book</h1>
-                {messages.length > 0 && <button className="quiet" onClick={clear} disabled={Boolean(pending)}>New chat</button>}
+                <div className="row">
+                    {asking.length > 0 && (
+                        <button className="quiet" disabled={working || !canSummarise} title={canSummarise ? undefined : "Pick up to 10 books to summarise together"}
+                            onClick={() => (one ? summariseBook(one) : summariseTogether(asking))}>{summaryLabel}</button>
+                    )}
+                    {messages.length > 0 && <button className="quiet" onClick={clear} disabled={working}>New chat</button>}
+                </div>
             </header>
 
             {all.length > 0 && (
@@ -115,7 +160,7 @@ export default function AskBook() {
                     <div className="welcome">
                         <span className="avatar big" aria-hidden="true">❦</span>
                         <h2>What would you like to know?</h2>
-                        <p>Ask about {picked.length === 1 ? <b>{picked[0].name}</b> : picked.length ? `${picked.length} chosen books` : "any of your books"}. Answers point to the pages they came from.</p>
+                        <p>Ask about, or summarise, {picked.length === 1 ? <b>{picked[0].name}</b> : picked.length ? `${picked.length} chosen books` : "any of your books"}. Answers point to the pages they came from.</p>
                         <div className="ideas">{IDEAS.map((i) => <button key={i} className="ghost" onClick={() => send(null, i)}>{i}</button>)}</div>
                     </div>
                 )}
@@ -125,6 +170,26 @@ export default function AskBook() {
                         <div className="bubble">{m.role === "user" ? m.content : <Reply text={m.content} docs={all} onCite={open} />}</div>
                     </article>
                 ))}
+                {busy && (
+                    <article className="msg bot">
+                        <span className="avatar" aria-hidden="true">❦</span>
+                        <div className="bubble" role="status">{busy} <button type="button" className="cite" onClick={() => job.current.abort()}>Cancel</button></div>
+                    </article>
+                )}
+                {shown && (
+                    <article className="msg bot summary">
+                        <span className="avatar" aria-hidden="true">❦</span>
+                        <div className="bubble">
+                            <h2>{shown.title}</h2>
+                            <p className="tag">Written by AI, so check important details on the cited pages.</p>
+                            <Reply text={shown.text} docs={all} onCite={open} />
+                            <div className="row">
+                                {shown.doc && <button className="ghost" disabled={working} onClick={() => summariseBook(shown.doc, true)}>Write it again</button>}
+                                <button className="ghost" onClick={() => setShown(null)}>Close summary</button>
+                            </div>
+                        </div>
+                    </article>
+                )}
                 {pending && (
                     <>
                         <article className="msg mine"><div className="bubble">{pending}</div></article>
@@ -144,7 +209,7 @@ export default function AskBook() {
                     onChange={(e) => setText(e.target.value)} onKeyDown={onKey} />
                 {pending
                     ? <button type="button" className="send" aria-label="Stop" title="Stop" onClick={() => job.current.abort()}>■</button>
-                    : <button className="send" aria-label="Send" title="Send" disabled={!text.trim() || !asking.length}>➤</button>}
+                    : <button className="send" aria-label="Send" title="Send" disabled={!text.trim() || !asking.length || Boolean(busy)}>➤</button>}
             </form>
             <p className="hint">Enter to send, Shift+Enter for a new line. Text from your books is sent to Sarvam AI. AI can make mistakes, so check the cited pages.</p>
 
