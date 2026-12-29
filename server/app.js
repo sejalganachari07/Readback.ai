@@ -2,7 +2,10 @@ import express from "express";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { discover } from "./catalog.js";
+import { accountOf, configure } from "./account.js";
 import { createAuth } from "./auth.js";
+import { adminsOf, billingRoutes, isAdmin } from "./billing.js";
+import { gameRoutes, seedRewards } from "./game.js";
 import { readState, transaction } from "./db.js";
 import { documentRoutes } from "./documents.js";
 import { check, day, int, optional, text } from "./http.js";
@@ -11,7 +14,8 @@ import { awardGoals, progressRoutes } from "./progress.js";
 import { askSarvam } from "./reader.js";
 import { sarvamSpeech } from "./speech.js";
 
-const STATUSES = ["reading", "next", "want", "done"];
+const STATUSES = ["want", "reading", "done", "hold"];
+const STATUS_ALIASES = { next: "want" }; // old exports used "next"
 const FORMATS = ["Physical", "Ebook", "Audiobook"];
 
 const color = (v) => (/^#[0-9a-f]{6}$/i.test(v) ? v : "#7A2632");
@@ -20,20 +24,23 @@ const color = (v) => (/^#[0-9a-f]{6}$/i.test(v) ? v : "#7A2632");
 const olKey = (v) => (/^\/works\/OL\d+W$/.test(v) ? v : null);
 const positive = (v) => (Number.isInteger(v) && v > 0 && v < 1e10 ? v : null);
 
-export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary(), speech = sarvamSpeech } = {}) {
+export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary(), speech = sarvamSpeech, clock = Date.now, plans, admins = adminsOf() } = {}) {
     const app = express();
+    if (plans) configure(plans);
+    seedRewards(db);
     // Behind a host's proxy (Render, Railway), so sign-in cookies are marked Secure over https.
     if (process.env.TRUST_PROXY || process.env.RENDER) app.set("trust proxy", 1);
     app.get("/healthz", (req, res) => res.type("text").send("ok")); // for the host's health check
     app.use(express.json({ limit: "1mb" }));
     const api = express.Router();
-    const send = (res, status = 200) => res.status(status).json(readState(db, res.req.user.id));
-    const auth = createAuth(db);
+    const stateOf = (req) => readState(db, req.user.id, clock());
+    const send = (res, status = 200) => res.status(status).json(stateOf(res.req));
+    const auth = createAuth(db, clock);
 
     api.use(auth.router);
     api.use(auth.requireUser); // everything below needs a signed-in user
 
-    api.get("/me", (req, res) => res.json({ name: req.user.name }));
+    api.get("/me", (req, res) => res.json({ name: req.user.name, admin: isAdmin(req.user, admins) }));
     api.get("/state", (req, res) => send(res));
     api.get("/discover", (req, res) => res.json(discover));
 
@@ -81,22 +88,40 @@ export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary
         const title = text(b.title, "title");
         const author = text(b.author, "author");
         const pages = int(b.pages, "pages", 1, 100000);
+        const account = accountOf(db, req.user.id, clock());
+        check(account.limits.books === null || account.usage.books < account.limits.books,
+            `The free plan holds ${account.limits.books} books of your own. Upgrade to Premium to add more.`, 402, "limit");
         const exists = db.prepare("SELECT 1 FROM books WHERE user_id = ? AND lower(title) = lower(?) AND lower(author) = lower(?)").get(req.user.id, title, author);
         check(!exists, "That book is already on your shelves", 409);
-        db.prepare("INSERT INTO books (title, author, pages, color, genre, olKey, coverId, user_id) VALUES (?,?,?,?,?,?,?,?)")
-            .run(title, author, pages, color(b.color), optional(b.genre ?? "", "genre", 60), olKey(b.olKey), positive(b.coverId), req.user.id);
-        send(res, 201);
+        const status = STATUS_ALIASES[b.status] ?? b.status ?? "want";
+        check(STATUSES.includes(status) && status !== "done", `status must be one of ${STATUSES.filter((s) => s !== "done").join(", ")}`);
+        const format = b.format ?? "Physical";
+        check(FORMATS.includes(format), `format must be one of ${FORMATS.join(", ")}`);
+        const target = b.targetOn ? day(b.targetOn) : null;
+        let docId = null;
+        if (b.docId !== undefined && b.docId !== null) {
+            docId = Number(b.docId);
+            check(db.prepare("SELECT 1 FROM documents WHERE id = ? AND user_id = ?").get(docId, req.user.id), "No such document", 404);
+        }
+        const added = db.prepare(`INSERT INTO books (title, author, pages, status, startedOn, color, genre, format, olKey, coverId, targetOn, docId, user_id)
+                                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+            .run(title, author, pages, status, status === "reading" ? day(b.date ?? new Date().toISOString().slice(0, 10)) : null,
+                color(b.color), optional(b.genre ?? "", "genre", 60), format, olKey(b.olKey), positive(b.coverId), target, docId, req.user.id);
+        // The new book's id comes back too, so the app can start reading it straight away.
+        res.status(201).json({ ...stateOf(req), bookId: Number(added.lastInsertRowid) });
     });
 
     api.patch("/books/:id", (req, res) => {
         const book = db.prepare("SELECT * FROM books WHERE id = ? AND user_id = ?").get(Number(req.params.id), req.user.id);
         check(book, "No such book", 404);
-        const { status, page, date } = req.body ?? {};
+        const { page, date } = req.body ?? {};
+        const status = STATUS_ALIASES[req.body?.status] ?? req.body?.status;
         const body = req.body ?? {};
-        const fields = ["status", "page", "genre", "format", "rating", "review", "quote", "collection"];
+        const fields = ["status", "page", "genre", "format", "rating", "review", "quote", "collection", "targetOn"];
         check(fields.some((f) => body[f] !== undefined), "Nothing to change");
 
         const next = { ...book };
+        if (body.targetOn !== undefined) next.targetOn = body.targetOn ? day(body.targetOn) : null;
         if (body.collection !== undefined) next.collection = optional(body.collection, "collection", 60);
         if (body.genre !== undefined) next.genre = optional(body.genre, "genre", 60);
         if (body.review !== undefined) next.review = optional(body.review, "review", 2000);
@@ -121,18 +146,14 @@ export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary
 
         if (status === "reading" && book.status !== "reading" && (!book.startedOn || book.status === "done")) next.startedOn = date === undefined ? null : day(date);
 
-        // Moving forward through a book counts as pages read that day.
+        // Moving the bookmark is not reading. Pages count toward "pages read" only from a finished timer session.
         const read = page !== undefined && book.status !== "done" ? next.page - book.page : 0;
         if (read > 0) next.lastReadAt = new Date().toISOString();
 
-        const saved = ["status", "page", "finishedOn", "startedOn", "genre", "format", "rating", "review", "quote", "collection", "lastReadAt"];
+        const saved = ["status", "page", "finishedOn", "startedOn", "genre", "format", "rating", "review", "quote", "collection", "lastReadAt", "targetOn"];
         transaction(db, () => {
             db.prepare(`UPDATE books SET ${saved.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`)
                 .run(...saved.map((c) => next[c]), book.id);
-            if (read > 0 && date !== undefined) {
-                db.prepare(`INSERT INTO log (user_id, day, minutes, pages) VALUES (?, ?, 0, ?)
-                            ON CONFLICT(user_id, day) DO UPDATE SET pages = pages + excluded.pages`).run(req.user.id, day(date), read);
-            }
         });
         send(res);
     });
@@ -143,15 +164,7 @@ export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary
         send(res);
     });
 
-    api.post("/log", (req, res) => {
-        const minutes = int(req.body?.minutes, "minutes", 1, 1440);
-        const date = day(req.body.date);
-        db.prepare(`INSERT INTO log (user_id, day, minutes) VALUES (?, ?, ?)
-                    ON CONFLICT(user_id, day) DO UPDATE SET minutes = min(1440, minutes + excluded.minutes)`)
-            .run(req.user.id, date, minutes);
-        awardGoals(db, req.user.id, date);
-        send(res);
-    });
+    // Reading time is never typed in. It comes only from the timer: see /timer and /sessions.
 
     api.put("/goal", (req, res) => {
         const body = req.body ?? {};
@@ -191,8 +204,10 @@ export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary
         send(res);
     });
 
-    api.use(progressRoutes(db, send));
-    api.use(documentRoutes(db, { ask, speech }));
+    api.use(progressRoutes(db, send, clock));
+    api.use(billingRoutes(db, send, { clock, admins }));
+    api.use(gameRoutes(db, stateOf, { clock, admins }));
+    api.use(documentRoutes(db, { ask, speech, clock }));
     api.use((req, res) => res.status(404).json({ error: "Not found" }));
     app.use("/api", api);
 
@@ -203,7 +218,7 @@ export function createApp(db, { ask = askSarvam, openLibrary = createOpenLibrary
     app.use((err, req, res, next) => {
         const status = err.status ?? 500;
         if (status === 500) console.error(err);
-        res.status(status).json({ error: status === 500 ? "Something went wrong on the server" : err.message });
+        res.status(status).json({ error: status === 500 ? "Something went wrong on the server" : err.message, ...(err.code && { code: err.code }) });
     });
     return app;
 }

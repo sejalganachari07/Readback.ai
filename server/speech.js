@@ -1,5 +1,6 @@
 // Audiobook support: splitting pages into sentences, chapters, and Sarvam translation and speech.
 import { getDocumentProxy } from "unpdf";
+import { keyRing } from "./keys.js";
 
 const API = "https://api.sarvam.ai";
 const MAX_SENTENCE = 500; // well inside Sarvam's limits for both translation and speech
@@ -86,46 +87,47 @@ export function needsTranslation(text, language) {
 }
 
 async function post(path, body, signal) {
-    const key = process.env.SARVAM_API_KEY;
-    if (!key) throw fail(503, "Listening needs SARVAM_API_KEY in your .env file. Add it and restart the server.");
+    const keys = keyRing();
+    if (!keys.count) throw fail(503, "Listening is not available right now. Please try again later.");
     for (let attempt = 0; ; attempt++) {
         let res, data;
         try {
             res = await fetch(API + path, {
                 method: "POST",
-                headers: { "Content-Type": "application/json", "api-subscription-key": key },
+                headers: { "Content-Type": "application/json", "api-subscription-key": keys.key },
                 body: JSON.stringify(body),
                 signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
             });
             data = await res.json().catch(() => null);
         } catch (e) {
             if (signal.aborted) throw e;
-            throw fail(502, "Couldn't reach Sarvam. Check your connection and try again.");
+            throw fail(502, "Couldn't connect. Check your internet and try again.");
         }
-        if (res.ok && data) return data;
+        if (res.ok && data) { keys.worked(); return data; }
+        if ([401, 402, 403, 429].includes(res.status) && keys.next()) continue;
         if ((res.status === 429 || res.status >= 500) && attempt < 2) {
             await new Promise((r) => setTimeout(r, 1500 * 2 ** attempt));
             signal.throwIfAborted();
             continue;
         }
         console.error("Sarvam error", res.status, data?.error?.message ?? "");
-        if (res.status === 401 || res.status === 403) throw fail(502, "Sarvam rejected the API key. Check SARVAM_API_KEY in your .env file.");
-        if (res.status === 402) throw fail(502, "Your Sarvam account is out of credits.");
-        if (res.status === 429) throw fail(502, "Sarvam's request limit was reached. Wait a minute and try again.");
-        throw fail(502, "Sarvam couldn't read this passage. Try another voice or language.");
+        if (res.status === 401 || res.status === 403) throw fail(502, "Listening is not available right now. Please try again later.");
+        if (res.status === 402) throw fail(502, "Listening is not available right now. Please try again later.");
+        if (res.status === 429) throw fail(502, "Too many requests. Wait a minute and try again.");
+        throw fail(502, "This passage couldn't be read. Try another voice or language.");
     }
 }
 
 export const sarvamSpeech = {
     async translate(text, language, signal) {
         const data = await post("/translate", { input: text, source_language_code: "auto", target_language_code: language, model: "mayura:v1" }, signal);
-        if (!data.translated_text) throw fail(502, "Sarvam sent back an empty translation. Please try again.");
+        if (!data.translated_text) throw fail(502, "The translation came back empty. Please try again.");
         return data.translated_text;
     },
     // Returns base64 MP3. Speed is changed in the browser, so it never needs a new request.
     async speak(text, { language, voice }, signal) {
         const data = await post("/text-to-speech", { text, language_code: language, speaker: voice, model: "bulbul:v3", output_audio_codec: "mp3" }, signal);
-        if (!data.audios?.length) throw fail(502, "Sarvam sent back no audio. Please try again.");
+        if (!data.audios?.length) throw fail(502, "No audio came back. Please try again.");
         return data.audios[0];
     },
 };

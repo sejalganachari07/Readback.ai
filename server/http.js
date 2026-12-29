@@ -1,8 +1,8 @@
 // Small request-checking helpers shared by the route files.
 export class HttpError extends Error {
-    constructor(status, message) { super(message); this.status = status; }
+    constructor(status, message, code) { super(message); this.status = status; if (code) this.code = code; }
 }
-export const check = (ok, message, status = 400) => { if (!ok) throw new HttpError(status, message); };
+export const check = (ok, message, status = 400, code) => { if (!ok) throw new HttpError(status, message, code); };
 export const text = (v, name, max = 200) => {
     check(typeof v === "string" && v.trim() && v.trim().length <= max, `${name} must be 1 to ${max} characters`);
     return v.trim();

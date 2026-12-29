@@ -23,15 +23,20 @@ async function matches(password, stored) {
 const fingerprint = (token) => createHash("sha256").update(token).digest("hex");
 const readToken = (req) => /(?:^|;\s*)session=([a-f0-9]{64})/.exec(req.headers.cookie ?? "")?.[1];
 
-export function createAuth(db) {
+export function createAuth(db, clock = Date.now) {
     const router = express.Router();
     const failures = new Map();
 
+    // Lax (not Strict) so the cookie still comes along when the site is opened from a link or a bookmark.
+    const keep = (req, res, token) =>
+        res.cookie("session", token, { httpOnly: true, sameSite: "lax", secure: req.secure, maxAge: DAYS * 86400_000, path: "/" });
+
     const start = (req, res, user) => {
         const token = randomBytes(32).toString("hex");
-        db.prepare("DELETE FROM sessions WHERE expires < ?").run(Date.now());
-        db.prepare("INSERT INTO sessions VALUES (?,?,?)").run(fingerprint(token), user.id, Date.now() + DAYS * 86400_000);
-        res.cookie("session", token, { httpOnly: true, sameSite: "strict", secure: req.secure, maxAge: DAYS * 86400_000 });
+        const now = clock();
+        db.prepare("DELETE FROM sessions WHERE expires < ?").run(now);
+        db.prepare("INSERT INTO sessions VALUES (?,?,?)").run(fingerprint(token), user.id, now + DAYS * 86400_000);
+        keep(req, res, token);
         res.json({ name: user.name });
     };
 
@@ -59,7 +64,8 @@ export function createAuth(db) {
         const key = name.toLowerCase();
         const seen = failures.get(key);
         check(!(seen?.count >= MAX_TRIES && Date.now() - seen.at < LOCK_MS), "Too many tries. Wait 15 minutes and try again.", 429);
-        const user = db.prepare("SELECT * FROM users WHERE name = ?").get(name);
+        // Names are unique ignoring case, so "Sejal" and "sejal" are the same reader.
+        const user = db.prepare("SELECT * FROM users WHERE name = ? COLLATE NOCASE").get(name);
         if (!user || !(await matches(password, user.password))) {
             const count = seen && Date.now() - seen.at < LOCK_MS ? seen.count + 1 : 1;
             failures.set(key, { count, at: Date.now() });
@@ -69,18 +75,32 @@ export function createAuth(db) {
         start(req, res, user);
     });
 
+    // Lets the page tell "signed out" from "server unreachable" without any side effects.
+    router.get("/session", (req, res) => {
+        const token = readToken(req);
+        const row = token && db.prepare("SELECT users.name, sessions.expires FROM sessions JOIN users ON users.id = sessions.user_id WHERE token = ? AND expires > ?")
+            .get(fingerprint(token), clock());
+        res.json(row ? { signedIn: true, name: row.name, expires: row.expires } : { signedIn: false });
+    });
+
     router.post("/logout", (req, res) => {
         const token = readToken(req);
         if (token) db.prepare("DELETE FROM sessions WHERE token = ?").run(fingerprint(token));
-        res.clearCookie("session").json({});
+        res.clearCookie("session", { path: "/" }).json({});
     });
 
+    // A session lasts 30 days from the last visit: it is renewed (and the cookie re-sent) once a day while you use the site.
     const requireUser = (req, res, next) => {
         const token = readToken(req);
-        const user = token && db.prepare(`SELECT users.id, users.name FROM sessions JOIN users ON users.id = sessions.user_id
-                                          WHERE token = ? AND expires > ?`).get(fingerprint(token), Date.now());
-        check(user, "Please sign in", 401);
-        req.user = user;
+        const now = clock();
+        const user = token && db.prepare(`SELECT users.id, users.name, sessions.expires FROM sessions JOIN users ON users.id = sessions.user_id
+                                          WHERE token = ? AND expires > ?`).get(fingerprint(token), now);
+        check(user, "Your session ended. Please sign in again. Your books and progress are safe.", 401);
+        if (user.expires - now < (DAYS - 1) * 86400_000) {
+            db.prepare("UPDATE sessions SET expires = ? WHERE token = ?").run(now + DAYS * 86400_000, fingerprint(token));
+            keep(req, res, token);
+        }
+        req.user = { id: user.id, name: user.name };
         next();
     };
 

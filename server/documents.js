@@ -1,5 +1,7 @@
 // The private document library: uploads, page text, summaries and chat.
 import express from "express";
+import { accountOf, canUseVoice } from "./account.js";
+import { awardChapters, awardMilestones } from "./game.js";
 import { transaction } from "./db.js";
 import { check, int, optional, text } from "./http.js";
 import { answer, citationsIn, ftsQuery, keepCitations, planParts, readPdf, summarise, summariseAcross, tagPages } from "./reader.js";
@@ -11,10 +13,23 @@ const oneOf = (value, allowed, name) => {
     check(allowed.includes(value), `Unknown ${name}`);
     return value;
 };
-const LIST = "SELECT id, name, pages, collection, lastPage, summary, listenPage, listenSentence, voice, language, speed FROM documents";
+const LIST = "SELECT id, name, pages, collection, lastPage, summary, listenPage, listenSentence, voice, language, speed, askUsed, listenUsed FROM documents";
 
-export function documentRoutes(db, { ask, speech }) {
+export function documentRoutes(db, { ask, speech, clock = Date.now }) {
     const router = express.Router();
+
+    // The free plan allows Ask your Book and the Listening Room on a couple of books each. A book takes its place the
+    // first time it is used. Returns the function that records it once the request has worked.
+    const WORDS = { ask: "Ask your Book", listen: "The Listening Room" };
+    const slots = (req, kind, docs) => {
+        const account = accountOf(db, req.user.id, clock());
+        const max = account.limits[kind];
+        const col = kind === "ask" ? "askUsed" : "listenUsed";
+        const fresh = docs.filter((d) => !db.prepare(`SELECT ${col} AS used FROM documents WHERE id = ?`).get(d.id).used);
+        check(max === null || account.usage[kind] + fresh.length <= max,
+            `The free plan includes ${WORDS[kind]} for ${max} books, and you're using ${account.usage[kind]}. Upgrade to Premium to use it with more.`, 402, "limit");
+        return () => fresh.forEach((d) => db.prepare(`UPDATE documents SET ${col} = 1 WHERE id = ?`).run(d.id));
+    };
 
     const list = (userId) => db.prepare(`${LIST} WHERE user_id = ? ORDER BY collection, id`).all(userId).map((d) => ({ ...d }));
     const messages = (userId) => db.prepare("SELECT id, role, content FROM messages WHERE user_id = ? ORDER BY id").all(userId).map((m) => ({ ...m }));
@@ -35,6 +50,9 @@ export function documentRoutes(db, { ask, speech }) {
 
     router.post("/documents", express.raw({ type: "application/pdf", limit: "50mb" }), async (req, res) => {
         check(Buffer.isBuffer(req.body) && req.body.length, "Upload a PDF file");
+        const account = accountOf(db, req.user.id, clock());
+        check(account.limits.pdfs === null || account.usage.pdfs < account.limits.pdfs,
+            `The free plan holds ${account.limits.pdfs} PDFs. Remove one, or upgrade to Premium to add more.`, 402, "limit");
         const name = text(req.query.name, "name");
         const collection = optional(req.query.collection ?? "", "collection", 60);
         const pages = await readPdf(req.body);
@@ -66,6 +84,10 @@ export function documentRoutes(db, { ask, speech }) {
         check(names.length, "Nothing to change");
         const values = names.map((name) => rules[name](body[name]));
         db.prepare(`UPDATE documents SET ${names.map((n) => `${n} = ?`).join(", ")} WHERE id = ?`).run(...values, doc.id);
+        if (body.listenPage !== undefined) { // checked on every save, so credit catches up as listening time is logged
+            const saved = db.prepare("SELECT chapters FROM documents WHERE id = ?").get(doc.id).chapters;
+            if (saved) awardChapters(db, req.user.id, doc, body.listenPage, JSON.parse(saved), new Date(clock()).toISOString());
+        }
         res.json({ documents: list(req.user.id) });
     });
 
@@ -110,6 +132,8 @@ export function documentRoutes(db, { ask, speech }) {
     router.post("/documents/:id/audio", async (req, res) => {
         const doc = own(req);
         const voice = oneOf(req.body?.voice, VOICES, "voice");
+        check(canUseVoice(db, req.user.id, voice, clock()), "That voice is a reward. Unlock it in Rewards, or upgrade to Premium.", 403, "voice");
+        const claim = slots(req, "listen", [doc]);
         const language = oneOf(req.body?.language, LANGUAGES, "language");
         const { page, sentences } = sentencesOf(doc, req.body?.page);
         const sentence = int(req.body?.sentence, "sentence", 0, sentences.length - 1);
@@ -126,6 +150,7 @@ export function documentRoutes(db, { ask, speech }) {
             db.prepare("INSERT OR REPLACE INTO clips VALUES (?,?,?,?,?,?,?)").run(doc.id, page, sentence, language, voice, spoken, audio);
             clip = { spoken, audio };
         }
+        claim();
         res.json({ spoken: clip.spoken, audio: clip.audio });
     });
 
@@ -164,8 +189,9 @@ export function documentRoutes(db, { ask, speech }) {
 
     router.post("/documents/:id/summary", async (req, res) => {
         const doc = own(req);
+        const claim = slots(req, "ask", [doc]);
         if (req.body?.again) doc.summary = "";
-        await stream(res, async (signal, write) => ({
+        await stream(res, async (signal, write) => (claim(), {
             summary: await summaryOf(doc, signal, (done, total) => write({ done, total })),
         }));
     });
@@ -173,6 +199,7 @@ export function documentRoutes(db, { ask, speech }) {
     router.post("/summary", async (req, res) => {
         const docs = chosen(req, MAX_ACROSS);
         check(docs.length > 1, "Choose at least two documents");
+        const claim = slots(req, "ask", docs);
         await stream(res, async (signal, write) => {
             const summaries = [];
             for (const [i, doc] of docs.entries()) {
@@ -180,6 +207,7 @@ export function documentRoutes(db, { ask, speech }) {
                 write({ done: i + 1, total: docs.length });
             }
             const combined = await summariseAcross(summaries, { ask, signal });
+            claim();
             return { summary: keepCitations(combined, citationsIn(summaries.map((s) => s.summary).join(" "))) };
         });
     });
@@ -208,6 +236,7 @@ export function documentRoutes(db, { ask, speech }) {
     router.post("/chat", async (req, res) => {
         const question = text(req.body?.question, "question", 1000);
         const docs = chosen(req, 100);
+        const claim = slots(req, "ask", docs);
         const gone = new AbortController();
         res.on("close", () => gone.abort());
         const history = messages(req.user.id).slice(-4);
@@ -216,6 +245,12 @@ export function documentRoutes(db, { ask, speech }) {
         transaction(db, () => {
             save.run(req.user.id, "user", question);
             save.run(req.user.id, "assistant", reply);
+            // AI questions are counted on their own, apart from reading and listening time.
+            const when = /^\d{4}-\d{2}-\d{2}$/.test(req.body?.date ?? "") ? req.body.date : new Date(clock()).toISOString().slice(0, 10);
+            db.prepare(`INSERT INTO log (user_id, day, minutes, queries) VALUES (?, ?, 0, 1)
+                        ON CONFLICT(user_id, day) DO UPDATE SET queries = queries + 1`).run(req.user.id, when);
+            claim();
+            awardMilestones(db, req.user.id, new Date(clock()).toISOString());
         });
         res.json({ messages: messages(req.user.id) });
     });

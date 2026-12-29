@@ -17,7 +17,7 @@ export async function api(method, path, body) {
         throw new Error("Can't reach the library server. Check that it's running.");
     }
     const data = await res.json().catch(() => null);
-    if (!res.ok || !data) throw Object.assign(new Error(data?.error || "Can't reach the library server. Check that it's running."), { status: res.status });
+    if (!res.ok || !data) throw Object.assign(new Error(data?.error || "Can't reach the library server. Check that it's running."), { status: res.status, code: data?.code });
     return data;
 }
 
@@ -41,6 +41,8 @@ export function StoreProvider({ children }) {
     const [data, setData] = useState(null);
     const [user, setUser] = useState(undefined); // undefined while checking, null when signed out
     const [error, setError] = useState("");
+    const [limit, setLimit] = useState(""); // text of a plan limit that was just hit
+    const [notice, setNotice] = useState(""); // shown on the sign-in page, e.g. after a session ended
     const queue = useRef(Promise.resolve());
     const enriching = useRef(false);
 
@@ -83,6 +85,14 @@ export function StoreProvider({ children }) {
         }
     }, [enrich]);
 
+    // Plan and XP figures change when documents are used, so pages ask for them again afterwards.
+    const refreshAccount = useCallback(async () => {
+        try {
+            const { account, game } = await api("GET", "/state");
+            setData((d) => d && ({ ...d, account, game }));
+        } catch (e) { if (e.status === 401) signedOut(true); }
+    }, []);
+
     useEffect(() => { load(); }, [load]);
 
     // Changes run one at a time so a slow reply can't overwrite a newer one.
@@ -92,9 +102,10 @@ export function StoreProvider({ children }) {
                 const state = await api(method, path, body);
                 setData((d) => ({ ...d, ...state }));
                 setError("");
-                return true;
+                return state; // truthy; carries bookId after a new book
             } catch (e) {
-                if (e.status === 401) signedOut();
+                if (e.status === 401) signedOut(true);
+                else if (e.status === 402) setLimit(e.message);
                 else setError(e.message);
                 return false;
             }
@@ -103,28 +114,37 @@ export function StoreProvider({ children }) {
         return run;
     };
 
-    function signedOut() {
+    // Signing out never touches saved data. After an expired session the sign-in page says so.
+    function signedOut(expired = false) {
         setData(null);
         setUser(null);
         setError("");
+        setNotice(expired === true ? "Your session ended, so please sign in again. Your books and progress are safe." : "");
     }
 
     const actions = {
-        addBook: async ({ title, author, pages, color, genre, olKey, coverId }) => {
-            const ok = await send("POST", "/books", { title, author, pages, color, genre, olKey, coverId });
+        addBook: async ({ title, author, pages, color, genre, olKey, coverId, status, format, targetOn, docId }) => {
+            const ok = await send("POST", "/books", { title, author, pages, color, genre, olKey, coverId, status, format, targetOn, docId, date: dayKey() });
             if (ok) enrich();
             return ok;
         },
         updateBook: (id, changes) => send("PATCH", `/books/${id}`, { ...changes, date: dayKey() }),
         removeBook: (id) => send("DELETE", `/books/${id}`),
-        logMinutes: (minutes) => send("POST", "/log", { minutes, date: dayKey() }),
         // A finished reading session: minutes read, and the page you reached.
-        finishSession: (bookId, minutes, endPage) => send("POST", "/sessions", { bookId, minutes, endPage, date: dayKey() }),
+        // The server keeps its own clock for the timer, so time can only come from a real session.
+        startTimer: (bookId) => send("POST", "/timer", { bookId }),
+        cancelTimer: () => send("DELETE", "/timer"),
+        finishSession: (bookId, seconds, endPage) => send("POST", "/sessions", { bookId, seconds, endPage, date: dayKey() }),
         // Seconds of audiobook played. Kept apart from reading time.
         logListening: (seconds) => send("POST", "/listen", { seconds, date: dayKey() }),
         // Daily and/or monthly goal, in minutes.
         setGoals: (goals) => send("PUT", "/goal", { ...goals, date: dayKey() }),
         setGoal: (goal) => send("PUT", "/goal", { goal, date: dayKey() }),
+        // Seconds spent chatting with a book. Tracked on its own, never counted as pages.
+        askTime: (seconds) => send("POST", "/aitime", { seconds, date: dayKey() }),
+        merge: (state) => setData((d) => d && ({ ...d, ...state })),
+        refreshAccount,
+        showLimit: (message) => setLimit(message),
         scratchCard: (id) => send("POST", `/rewards/${id}/scratch`, {}),
         signOut: async () => {
             try { await api("POST", "/logout", {}); signedOut(); }
@@ -132,7 +152,7 @@ export function StoreProvider({ children }) {
         },
     };
 
-    if (user === null) return <Login onDone={load} />;
+    if (user === null) return <Login onDone={() => { setNotice(""); return load(); }} notice={notice} />;
     if (!data) {
         return (
             <div className="boot" role="status">
@@ -143,7 +163,7 @@ export function StoreProvider({ children }) {
     }
 
     return (
-        <Ctx.Provider value={{ ...data, activity: activityOf(data), ...actions, user, signedOut }}>
+        <Ctx.Provider value={{ ...data, activity: activityOf(data), ...actions, user, signedOut, error, dismissError: () => setError(""), limit, dismissLimit: () => setLimit("") }}>
             {children}
             {error && (
                 <div className="toast" role="alert">
@@ -154,7 +174,7 @@ export function StoreProvider({ children }) {
     );
 }
 
-function Login({ onDone }) {
+function Login({ onDone, notice }) {
     const [joining, setJoining] = useState(false);
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
@@ -184,6 +204,7 @@ function Login({ onDone }) {
                 <label>Password, 8 characters or more
                     <input name="password" type="password" autoComplete={joining ? "new-password" : "current-password"} required minLength="8" maxLength="200" />
                 </label>
+                {notice && !error && <p className="note" role="status">{notice}</p>}
                 {error && <p className="reader-error" role="alert">{error}</p>}
                 <div className="row">
                     <button disabled={busy}>{joining ? "Create account" : "Sign in"}</button>

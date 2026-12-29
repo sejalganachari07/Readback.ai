@@ -2,6 +2,7 @@
 import express from "express";
 import { discover } from "./catalog.js";
 import { transaction } from "./db.js";
+import { awardDayGoal, awardMonthGoal, awardSession } from "./game.js";
 import { check, day, int } from "./http.js";
 
 // Every book in the Discover shelves, once. Scratch cards recommend from these.
@@ -36,24 +37,45 @@ export function awardGoals(db, userId, date) {
     const today = db.prepare("SELECT minutes FROM log WHERE user_id = ? AND day = ?").get(userId, date)?.minutes ?? 0;
     const month = date.slice(0, 7);
     const total = db.prepare("SELECT coalesce(sum(minutes), 0) AS minutes FROM log WHERE user_id = ? AND day LIKE ?").get(userId, `${month}-%`).minutes;
-    if (today >= user.goal) give(db, userId, "day", date);
-    if (total >= user.monthlyGoal) give(db, userId, "month", month);
+    if (today >= user.goal) { give(db, userId, "day", date); awardDayGoal(db, userId, date); }
+    if (total >= user.monthlyGoal) { give(db, userId, "month", month); awardMonthGoal(db, userId, month); }
 }
 
-export function progressRoutes(db, send) {
+export function progressRoutes(db, send, clock = Date.now) {
     const router = express.Router();
 
-    // Finishing a reading session adds its minutes, moves you on to the page you reached, and completes
-    // the book if that was the last page. Going back a page isn't reading, so it never subtracts.
+    // The timer starts here as well as in the browser. Reading time can only be saved against it.
+    router.post("/timer", (req, res) => {
+        const book = db.prepare("SELECT id FROM books WHERE id = ? AND user_id = ?").get(Number(req.body?.bookId), req.user.id);
+        check(book, "No such book", 404);
+        db.prepare(`INSERT INTO timers (user_id, book_id, startedAt) VALUES (?, ?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET book_id = excluded.book_id, startedAt = excluded.startedAt`)
+            .run(req.user.id, book.id, clock());
+        send(res);
+    });
+
+    router.delete("/timer", (req, res) => {
+        db.prepare("DELETE FROM timers WHERE user_id = ?").run(req.user.id);
+        send(res);
+    });
+
+    // Finishing a reading session adds the time the timer counted, moves you on to the page you reached,
+    // and completes the book if that was the last page. Going back a page isn't reading, so it never subtracts.
+    // The seconds must fit inside the time that has really passed since the timer started.
     router.post("/sessions", (req, res) => {
         const body = req.body ?? {};
         const date = day(body.date);
-        const minutes = int(body.minutes, "minutes", 1, 1440);
+        const seconds = int(body.seconds, "seconds", 0, 86400);
+        const timer = db.prepare("SELECT * FROM timers WHERE user_id = ?").get(req.user.id);
+        check(timer && timer.book_id === Number(body.bookId), "Start the timer first. Reading time can only come from the timer.", 409);
+        check(seconds <= (clock() - timer.startedAt) / 1000 + 3, "That is more time than the timer has run.", 400);
+        const minutes = Math.round(seconds / 60);
         const book = db.prepare("SELECT * FROM books WHERE id = ? AND user_id = ?").get(Number(body.bookId), req.user.id);
         check(book, "No such book", 404);
         const endPage = body.endPage === undefined ? book.page : int(body.endPage, "endPage", 0, book.pages);
 
         transaction(db, () => {
+            db.prepare("DELETE FROM timers WHERE user_id = ?").run(req.user.id);
             const wasDone = book.status === "done";
             const page = wasDone ? book.page : Math.max(book.page, endPage);
             const status = wasDone || page >= book.pages ? "done" : "reading";
@@ -64,6 +86,10 @@ export function progressRoutes(db, send) {
                         ON CONFLICT(user_id, day) DO UPDATE SET minutes = min(1440, minutes + excluded.minutes), pages = pages + excluded.pages`)
                 .run(req.user.id, date, minutes, page - book.page);
             awardGoals(db, req.user.id, date);
+            awardSession(db, req.user.id, {
+                date, minutes, ref: `${date}:${timer.startedAt}`, book, finished: status === "done" && !wasDone,
+                at: new Date(clock()).toISOString(),
+            });
         });
         send(res);
     });
@@ -73,6 +99,15 @@ export function progressRoutes(db, send) {
         const seconds = int(req.body?.seconds, "seconds", 1, 3600);
         db.prepare(`INSERT INTO log (user_id, day, minutes, listen) VALUES (?, ?, 0, ?)
                     ON CONFLICT(user_id, day) DO UPDATE SET listen = min(86400, listen + excluded.listen)`)
+            .run(req.user.id, day(req.body.date), seconds);
+        send(res);
+    });
+
+    // Seconds spent chatting with a book, tracked on their own. They are never pages read.
+    router.post("/aitime", (req, res) => {
+        const seconds = int(req.body?.seconds, "seconds", 1, 3600);
+        db.prepare(`INSERT INTO log (user_id, day, minutes, ask) VALUES (?, ?, 0, ?)
+                    ON CONFLICT(user_id, day) DO UPDATE SET ask = min(86400, ask + excluded.ask)`)
             .run(req.user.id, day(req.body.date), seconds);
         send(res);
     });

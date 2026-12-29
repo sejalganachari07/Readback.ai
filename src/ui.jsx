@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, useStore } from "./store.jsx";
 
 export const percent = (b) => Math.round((b.page / b.pages) * 100);
-export const shelfNames = { reading: "Currently Reading", next: "Up Next", want: "Want to Read", done: "Completed" };
+export const shelfNames = { want: "Want to Read", reading: "Currently Reading", done: "Completed", hold: "On Hold" };
 
 const paths = {
     home: "M4 11 12 4l8 7M6 10v10h12V10M10 20v-6h4v6",
@@ -18,6 +18,8 @@ const paths = {
     pencil: "M4 20l4-1 11-11-3-3L5 16zM14 7l3 3",
     sun: "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
     moon: "M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z",
+    expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+    shrink: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
     gift: "M4 10h16v10H4zM3 7h18v3H3zM12 7v13M12 7C10 3 6 4 7 7M12 7c2-4 6-3 5 0",
     progress: "M5 5h14v15H5zM5 9h14M9 3v4M15 3v4M9 14l2 2 4-4",
     reader: "M6 3h8l4 4v14H6zM14 3v4h4M12 10l1 3 3 1-3 1-1 3-1-3-3-1 3-1z",
@@ -141,11 +143,16 @@ export function BookDialog({ id, onClose }) {
                             {["Physical", "Ebook", "Audiobook"].map((f) => <option key={f}>{f}</option>)}
                         </select>
                     </label>
-                    <label>Shelf
+                    <label>Reading status
                         <select value={book.status} onChange={(e) => updateBook(book.id, { status: e.target.value })}>
                             {Object.entries(shelfNames).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                         </select>
                     </label>
+                    {book.status !== "done" && (
+                        <label>Finish by (optional)
+                            <input type="date" value={book.targetOn ?? ""} onChange={(e) => updateBook(book.id, { targetOn: e.target.value })} />
+                        </label>
+                    )}
                     {book.status === "reading" && (
                         <form onSubmit={(e) => { e.preventDefault(); savePage(); }}>
                             <label>Current page
@@ -212,8 +219,8 @@ export function BookSearch() {
 
     function add(e, found) {
         e.preventDefault();
-        const pages = Number(new FormData(e.target).get("pages"));
-        addBook({ ...found, pages, color: "#3F3A52", genre: "" });
+        const f = new FormData(e.target);
+        addBook({ ...found, pages: Number(f.get("pages")), status: f.get("status"), format: "Physical", color: "#3F3A52", genre: "" });
     }
 
     return (
@@ -235,7 +242,12 @@ export function BookSearch() {
                                 <b>{r.title}</b>
                                 <span>{r.author}{r.year ? `, ${r.year}` : ""}</span>
                                 <label>Pages<input name="pages" type="number" min="1" max="100000" defaultValue={r.pages ?? ""} required disabled={owned} /></label>
-                                <button className="gold" disabled={owned}>{owned ? "On your shelf" : "Want to read"}</button>
+                                <label>Add as
+                                    <select name="status" defaultValue="want" disabled={owned}>
+                                        {Object.entries(shelfNames).filter(([k]) => k !== "done").map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                                    </select>
+                                </label>
+                                <button className="gold" disabled={owned}>{owned ? "On your shelf" : "Add to my library"}</button>
                                 <a href={`https://openlibrary.org${r.olKey}`} target="_blank" rel="noreferrer">View on Open Library</a>
                                 {r.free ? <FreePdf olKey={r.olKey} /> : <small>No free download</small>}
                             </form>

@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useStore, dayKey, streak, bestStreak } from "../store.jsx";
-import { BookDialog, Cover, Shelf, percent } from "../ui.jsx";
+import { BookDialog, Cover, Shelf, percent, shelfNames } from "../ui.jsx";
+import { AddBookButton } from "../add-book.jsx";
+import { listened, paceFor } from "../progress.js";
+import { SessionCard, savedLine, useReadingSession } from "../session.jsx";
+import DailyChart from "../daily-chart.jsx";
 
 const reminders = [
     "Even a few pages today keeps the story going.",
@@ -24,29 +28,31 @@ function Stepper({ book }) {
 }
 
 export default function Home() {
-    const { books, log, goal, discover, logMinutes, activity } = useStore();
+    const { books, log, goal, activity, listenLog, askLog, updateBook } = useStore();
+    const tracker = useReadingSession();
+    const [saved, setSaved] = useState(null);
     const [openId, setOpenId] = useState(null);
     const [which, setWhich] = useState(0);
     const reading = books.filter((b) => b.status === "reading");
     const current = reading[which % reading.length || 0];
     const readDays = current?.startedOn ? Math.round((Date.parse(dayKey()) - Date.parse(current.startedOn)) / 86400000) + 1 : 0;
     const pace = readDays > 0 ? current.page / readDays : 0;
-    const monday = new Date();
-    monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-    const week = Array.from({ length: 7 }, (_, i) => {
-        const d = new Date(monday);
-        d.setDate(d.getDate() + i);
-        return { key: dayKey(d), label: d.toLocaleString("en", { weekday: "short" }) };
-    });
     const finished = books.filter((b) => b.status === "done").sort((a, b) => (b.finishedOn || "").localeCompare(a.finishedOn || ""));
     const today = log[dayKey()] || 0;
     const days = streak(activity); // reading or listening on a day keeps the streak
-    const recommended = discover[0].books.filter((r) => !books.some((b) => b.title === r.title));
+    const counts = Object.fromEntries(Object.keys(shelfNames).map((k) => [k, books.filter((b) => b.status === k).length]));
+    const target = paceFor(current);
+
 
     return (
         <>
-            <h1>Welcome to your reading corner</h1>
-            <p className="lede">{reminders[new Date().getDate() % reminders.length]}</p>
+            <div className="home-head">
+                <div>
+                    <h1>Welcome to your reading corner</h1>
+                    <p className="lede">{reminders[new Date().getDate() % reminders.length]}</p>
+                </div>
+                <AddBookButton className="add-big" onFinished={setSaved} />
+            </div>
 
             <div className="hero">
                 <section className="nook">
@@ -59,6 +65,16 @@ export default function Home() {
                                 <progress value={current.page} max={current.pages} aria-label="Book progress" />
                                 <p>Page {current.page} of {current.pages}, {percent(current)}% read</p>
                                 <Stepper key={current.id} book={current} />
+                                <label className="status-pick">Reading status
+                                    <select value={current.status} onChange={(e) => updateBook(current.id, { status: e.target.value })}>
+                                        {Object.entries(shelfNames).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                                    </select>
+                                </label>
+                                {target && (
+                                    <p className="tag">{target.late
+                                        ? `Finish-by date has passed. ${target.left} pages left.`
+                                        : `Finish by ${new Date(current.targetOn + "T00:00").toLocaleDateString("en", { month: "short", day: "numeric" })}: about ${target.perDay} ${target.perDay === 1 ? "page" : "pages"} a day.`}</p>
+                                )}
                                 {pace > 0 && (
                                     <p className="pills">
                                         <span>{readDays} {readDays === 1 ? "day" : "days"} reading</span>
@@ -80,36 +96,41 @@ export default function Home() {
                     )}
                 </section>
 
-                <section className="paper goal">
-                    <h3>Today's reading</h3>
-                    <p className="big">{today}<span> of {goal} minutes</span></p>
-                    <progress value={Math.min(today, goal)} max={goal} aria-label="Daily goal progress" />
-                    <p>{today >= goal ? "Goal met. Lovely." : `${goal - today} minutes to go.`} Streak: {days} {days === 1 ? "day" : "days"}, best {bestStreak(activity)}.</p>
-                    <ol className="week">
-                        {week.map((d) => (
-                            <li key={d.key} className={activity[d.key] ? "on" : ""} aria-label={`${d.label}: ${log[d.key] || 0} minutes read${activity[d.key] ? ", active" : ""}`}>
-                                <i aria-hidden="true">{activity[d.key] ? "✓" : ""}</i>{d.label}
-                            </li>
-                        ))}
-                    </ol>
-                    <div className="row">
-                        {[5, 10, 20].map((m) => <button key={m} onClick={() => logMinutes(m)}>Log {m} min</button>)}
-                    </div>
-                </section>
+                <SessionCard tracker={tracker} onFinished={setSaved} note={
+                    <p className="today" role="status">
+                        Today <b>{today}</b> of {goal} min{today >= goal ? ", goal met" : ""}. Streak <b>{days}</b> {days === 1 ? "day" : "days"}, best {bestStreak(activity)}.
+                        {(listenLog[dayKey()] > 0 || askLog[dayKey()] > 0) && <><br />{listenLog[dayKey()] > 0 && <>Listened {listened(listenLog[dayKey()])}. </>}{askLog[dayKey()] > 0 && <>Chatting with books {listened(askLog[dayKey()])}. </>}<small>Not counted as pages.</small></>}
+                    </p>
+                } />
             </div>
+
+            {saved && (
+                <p className="paper session-saved" role="status">
+                    {savedLine(saved)} <button className="ghost" onClick={() => setSaved(null)}>Dismiss</button>
+                </p>
+            )}
+
+            <section className="status-row" aria-label="Your books by reading status">
+                {Object.entries(shelfNames).map(([k, v]) => (
+                    <div key={k} className={`status-tile ${k}`}><b>{counts[k]}</b><span>{v}</span></div>
+                ))}
+            </section>
+
+            <DailyChart />
 
             <Shelf title="Recently read" empty="Books you finish will appear here.">
                 {finished.slice(0, 8).map((b) => <Cover key={b.id} book={b} onClick={() => setOpenId(b.id)} />)}
             </Shelf>
 
-            <Shelf title="Next on your list" empty="Search for a book in your Library to fill this shelf.">
-                {[...books.filter((b) => b.status === "next" || b.status === "want")]
-                    .map((b) => <Cover key={b.id} book={b} onClick={() => setOpenId(b.id)} />)}
+            <Shelf title="Want to Read" empty="Search for a book in your Library to fill this shelf.">
+                {books.filter((b) => b.status === "want").map((b) => <Cover key={b.id} book={b} onClick={() => setOpenId(b.id)} />)}
             </Shelf>
 
-            <Shelf title="Recommended books" empty="You have every recommendation already.">
-                {recommended.map((b) => <Link key={b.title} to="/discover" aria-label={`${b.title}, see more like it`}><Cover book={b} /></Link>)}
-            </Shelf>
+            {counts.hold > 0 && (
+                <Shelf title="On Hold" empty="">
+                    {books.filter((b) => b.status === "hold").map((b) => <Cover key={b.id} book={b} onClick={() => setOpenId(b.id)} />)}
+                </Shelf>
+            )}
 
             <div className="grid">
                 <section className="paper">

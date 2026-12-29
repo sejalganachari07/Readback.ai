@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { useStore } from "../store.jsx";
+import { Link } from "react-router-dom";
+import { Meter } from "../upgrade.jsx";
 import { BookDialog, BookSearch, Cover, Spine, Shelf, shelfNames } from "../ui.jsx";
+import { AddBookButton } from "../add-book.jsx";
 
 const colors = ["#7A2632", "#5E6B3B", "#3F3A52", "#8A5A36", "#2F4A45"];
 const types = {
@@ -12,10 +15,8 @@ const types = {
     rating: { name: "Stars", of: (b) => (b.rating ? "★".repeat(b.rating) : "Not rated") },
     format: { name: "Format", of: (b) => b.format },
 };
-const starting = [
-    { id: 1, type: "all" }, { id: 2, type: "status", value: "Currently Reading" }, { id: 3, type: "status", value: "Completed" },
-    { id: 4, type: "genre" }, { id: 5, type: "author" },
-];
+// One shelf to start with. Use the status buttons to filter it, or add shelves grouped by genre, author and more.
+const starting = [{ id: 1, type: "all" }];
 
 // View choices stay in this browser.
 function useSaved(key, fallback) {
@@ -39,44 +40,37 @@ function exportCsv(books) {
 }
 
 export default function Library() {
-    const { books, addBook } = useStore();
+    const { books, account } = useStore();
+    const [only, setOnly] = useState(""); // a reading status, or all
     const [query, setQuery] = useState("");
     const [openId, setOpenId] = useState(null);
     const [view, setView] = useSaved("readbackView", "covers");
     const [size, setSize] = useSaved("readbackSize", "m");
-    const [shelves, setShelves] = useSaved("readbackShelves", starting);
+    const [shelves, setShelves] = useSaved("readbackShelves2", starting);
 
-    const matches = books.filter((b) => `${b.title} ${b.author}`.toLowerCase().includes(query.trim().toLowerCase()));
+    const matches = books.filter((b) => (!only || b.status === only) && `${b.title} ${b.author}`.toLowerCase().includes(query.trim().toLowerCase()));
     const done = books.filter((b) => b.status === "done").length;
     const rated = books.filter((b) => b.rating);
-    const genres = books.map((b) => b.genre).filter(Boolean);
-    const favourite = [...new Set(genres)].sort((a, b) => genres.filter((g) => g === b).length - genres.filter((g) => g === a).length)[0];
     const stats = [
         ["Books total", books.length],
         ["Read", `${done} (${books.length ? Math.round((done / books.length) * 100) : 0}%)`],
         ["Reading now", books.filter((b) => b.status === "reading").length],
         ["Want to read", books.filter((b) => b.status === "want").length],
+        ["On hold", books.filter((b) => b.status === "hold").length],
         ["Average stars", rated.length ? (rated.reduce((a, b) => a + b.rating, 0) / rated.length).toFixed(1) : "None yet"],
-        [favourite ? `Genres, most: ${favourite}` : "Genres", new Set(genres).size],
     ];
 
     const change = (id, patch) => setShelves(shelves.map((s) => (s.id === id ? { ...s, ...patch } : s)));
 
-    async function submit(e) {
-        e.preventDefault();
-        const form = e.target;
-        const f = new FormData(form);
-        const ok = await addBook({
-            title: f.get("title").trim(), author: f.get("author").trim(), pages: Number(f.get("pages")),
-            genre: f.get("genre").trim(), color: colors[books.length % colors.length],
-        });
-        if (ok) form.reset();
-    }
-
     return (
         <>
-            <h1>My Bookshelf</h1>
-            <p className="lede">Your personal reading collection</p>
+            <div className="home-head">
+                <div>
+                    <h1>My Bookshelf</h1>
+                    <p className="lede">Your personal reading collection</p>
+                </div>
+                <AddBookButton className="add-big" />
+            </div>
 
             <div className="toolbar">
                 <div className="switch" role="group" aria-label="Show books as">
@@ -89,6 +83,18 @@ export default function Library() {
                 <button className="ghost" onClick={() => exportCsv(books)}>Export CSV</button>
             </div>
 
+            <BookSearch />
+
+            <div className="switch status-filter" role="group" aria-label="Show books with status">
+                {[["", "All"], ...Object.entries(shelfNames)].map(([k, v]) => <button key={k} aria-pressed={only === k} onClick={() => setOnly(k)}>{v}</button>)}
+            </div>
+
+            {account.limits.books !== null && (
+                <div className="paper plan-note">
+                    <Meter label="Your books" used={account.usage.books} max={account.limits.books} note="The four sample books are free to keep or remove." />
+                    {account.usage.books >= account.limits.books && <p><small>You've used every place on the free plan. <Link to="/pricing">See Premium</Link> to add more.</small></p>}
+                </div>
+            )}
             <dl className="stats">{stats.map(([label, value]) => <div key={label}><dd>{value}</dd><dt>{label}</dt></div>)}</dl>
 
             <div className={`bookcase size-${size}`}>
@@ -121,17 +127,6 @@ export default function Library() {
                 })}
                 <button className="add-shelf" onClick={() => setShelves([...shelves, { id: Date.now(), type: "genre" }])}>+ Add a shelf</button>
             </div>
-
-            <BookSearch />
-
-            <form className="paper add" onSubmit={submit}>
-                <h3>Add a book by hand</h3>
-                <input name="title" placeholder="Title" aria-label="Title" required pattern=".*\S.*" maxLength="200" />
-                <input name="author" placeholder="Author" aria-label="Author" required pattern=".*\S.*" maxLength="200" />
-                <input name="genre" placeholder="Genre (optional)" aria-label="Genre" maxLength="60" />
-                <input name="pages" type="number" min="1" max="100000" placeholder="Pages" aria-label="Pages" required />
-                <button>Add to Want to Read</button>
-            </form>
 
             {openId && <BookDialog id={openId} onClose={() => setOpenId(null)} />}
         </>

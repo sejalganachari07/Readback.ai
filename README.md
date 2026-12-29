@@ -32,11 +32,44 @@ Single server, as you would deploy it:
     src/progress.js     streaks, periods and chart totals (tested without a browser)
 
 Data is saved in `server/data/readback.db`. Delete that file to start over.
-Settings: `PORT`, `DB_FILE`, `HOST`, `SARVAM_API_KEY`. They can go in a `.env` file.
+Settings: `PORT`, `DB_FILE`, `HOST`, `SARVAM_API_KEY`, and optionally `SARVAM_API_KEY_2` as a backup. They can go in a `.env` file. When the first key runs out of credit or is rate limited, the second takes over and keeps being used while it works.
 
 ## Accounts
 
 Each account has its own books, reading log, daily goal, documents and chat. The first account created takes over anything saved before accounts existed. There is no password reset yet.
+
+### Staying signed in
+
+A session lasts 30 days from your last visit: it is renewed (and the cookie re-sent) about once a day while you use the site, and the cookie is `HttpOnly` and `SameSite=Lax`. Only a fingerprint of the token is stored. Signing out deletes the session on the server. When a session has ended the app returns to the sign-in page with a notice and nothing is lost: accounts, books, progress, XP, coins and subscriptions all live in the database and are matched by name (not case sensitive), so the same name and password always sign in again and a name can never be registered twice.
+
+If people find they must register again after a restart, the database is not on a persistent disk. The server logs `Database: <path>` on start and warns on Render when `DB_FILE` is not under `/var/data`.
+
+## Plans, limits and Premium
+
+Free readers can keep **5 books of their own** (the four sample books don't count), use **Ask your Book on 2 books** and **The Listening Room on 2 PDFs**. A book takes its place the first time it is used, and the limits show on Library, Premium and the AI Reader tabs. Past a limit the server answers 402 and the app opens a prompt with the plan page. Premium lifts all of them. Questions asked and minutes listened are counted separately (`log.queries`, `log.listen`).
+
+There is **no payment provider built in.** Plans come from the server's plans config: set `PLANS_FILE` (path to a JSON file) or `PLANS_JSON`, for example:
+
+```json
+{
+  "free": { "books": 5, "ask": 2, "listen": 2 },
+  "plans": [
+    { "id": "monthly", "name": "Monthly", "interval": "month", "days": 30, "price": 4.99, "currency": "USD", "checkoutUrl": "https://your-checkout/monthly" },
+    { "id": "yearly", "name": "Yearly", "interval": "year", "days": 365, "price": 49, "currency": "USD", "checkoutUrl": "https://your-checkout/yearly" }
+  ],
+  "billingPortalUrl": "https://your-billing-portal"
+}
+```
+
+(Without a config the defaults are 99 monthly and 899 yearly, in INR. Override them as above. A plan with `"price": null` shows "Price not set yet".) A plan with a `checkoutUrl` sends the reader there. Without one, plans are switched on by the owner: set `ADMIN_USERS=name1,name2` and use *Owner tools* on the Premium page after a payment arrives. `"selfServe": true` (or `PLANS_SELF_SERVE=1`) lets readers activate a plan with no payment, for demos only. Subscriptions are stored in the `subscriptions` table.
+
+## XP, coins and Rewards
+
+The reading timer pays 2 XP a minute and 1 coin per 5 minutes. Finishing a book pays 100 XP and 25 coins, a daily goal 30 and 10, a monthly goal 150 and 50, and streaks of 3, 7, 14, 30, 60, 100 and 365 days pay bonuses. Each award is stored once (`xp_events`, unique per reader, kind and reference), so nothing pays twice. Level N starts at 50 x N x (N-1) XP.
+
+Milestones: every 100 pages read pays 1000 XP, every 5 listening chapters finished pays 1000 XP (a chapter counts once you pass its end *and* enough minutes of audio have really been played, a minute per chapter), and every 10 AI questions pays 999 XP. Reaching 2000 XP adds 5 books to the free limit. The first 7-day reading streak pays 500 XP and 150 coins and adds 2 PDFs to Ask your Book, The Listening Room and the upload cap. These are rules in `server/game.js` and `server/account.js`.
+
+Rewards unlock with XP (reach the XP, keep your coins) or are bought with coins. The starting catalogue has bookshelf themes, reading rooms, avatars, badges, gilded covers, 3 days of Premium (repeatable, coins only), an exclusive voice pack (Kavya, Ishita, Shreya in The Listening Room; also open to Premium readers) and a printable certificate. Owners listed in `ADMIN_USERS` can add, edit and remove rewards in Rewards; removing one that readers already unlocked only hides it. History is kept in `redemptions`.
 
 ## Open Library
 
@@ -56,7 +89,16 @@ A full-height chat in the menu. Pick which books to ask (all of them by default)
 
 **Summaries are here too.** The button in the chat header summarises the book you picked, or compares 2 to 10 picked books (with none picked it uses all of them). The summary appears in the chat with page citations, and **Write it again** makes a fresh one. A single book's summary is saved, so **Show summary** is instant next time.
 
-The Discover page is no longer in the menu. Search Open Library from the Library page; the Discover page is still at `#/discover`.
+There is no Discover page. Use **Add a Book** (Home or Library) and choose Open Library to search and add books.
+
+## Reading time and adding books
+
+- **Reading time** (Home) is a timer with Pause, Take a break and a Pomodoro mode (focus, short break, long break after four). Time comes from the clock, so a sleeping tab or a reload can't make it drift, and only focus time counts as reading. A maximize button fills the screen.
+- **Reading time can't be typed in.** The server keeps its own clock for each timer (`POST /timer`) and refuses a session that claims more time than really passed (`POST /sessions`). There is no endpoint for adding minutes by hand.
+- **Add a Book** (Home) offers three ways: a physical copy (details, optional finish-by date and daily goal, then the timer starts and you enter the page), an existing PDF (read digitally with an automatic timer and page tracking, or open The Listening Room or Ask your Book), and Open Library search.
+- Chatting with a book and listening are timed on their own (`askLog`, `listenLog`) and are never counted as pages read. They still keep your streak going.
+- Moving the bookmark by hand (the page stepper) never counts as pages read. Pages count only from a finished timer session.
+- Every book has one reading status: Want to Read, Currently Reading, Completed or On Hold.
 
 ## Progress
 
@@ -118,7 +160,7 @@ Everything except register, login and logout needs a signed-in session.
 
 The disk needs a paid plan (Starter). On the free plan the database is wiped on every deploy and restart, so accounts and uploaded books would vanish.
 
-Settings the host needs: `HOST=0.0.0.0`, `DB_FILE` on the disk, `TRUST_PROXY=1` behind a proxy, and `SARVAM_API_KEY`. `/healthz` answers `ok` for health checks.
+Settings the host needs: `HOST=0.0.0.0`, `DB_FILE` on the disk, `TRUST_PROXY=1` behind a proxy, and `SARVAM_API_KEY`. Optional: `ADMIN_USERS`, `PLANS_JSON` or `PLANS_FILE`. `/healthz` answers `ok` for health checks.
 
 ## Before putting it online
 

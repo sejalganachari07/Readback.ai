@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../server/db.js";
-import { start, signUp } from "./helpers.js";
+import { start, signUp, finish } from "./helpers.js";
 
 const found = { olKey: "/works/OL1W", coverId: 7, year: 1813, about: "A novel.", genre: "Romance" };
 const openLibrary = { search: async () => [{ title: "Emma", ...found }], lookup: async () => found, pdf: async () => "https://archive.org/download/emma/emma.pdf" };
@@ -45,10 +45,11 @@ test("reaching the last page completes a book; moving it back resets it", async 
 });
 
 test("reading minutes add up per day", async () => {
-    await call("POST", "/log", { minutes: 10, date: "2026-12-25" });
-    const [, s] = await call("POST", "/log", { minutes: 15, date: "2026-12-25" });
+    const BOOK = (await call("GET", "/state"))[1].books[0].id;
+    await finish(call, { bookId: BOOK, minutes: 10, date: "2026-12-25" });
+    const [, s] = await finish(call, { bookId: BOOK, minutes: 15, date: "2026-12-25" });
     assert.equal(s.log["2026-12-25"], 25);
-    assert.equal((await call("POST", "/log", { minutes: 10, date: "today" }))[0], 400);
+    assert.equal((await finish(call, { bookId: BOOK, minutes: 10, date: "today" }))[0], 400);
 });
 
 test("import is refused once the library has data", async () => {
@@ -72,7 +73,7 @@ test("needs a signed-in user, and a right password", async () => {
     assert.equal((await login("wrong password")).status, 401);
     const res = await login("long enough");
     assert.equal(res.status, 200);
-    assert.match(res.headers.get("set-cookie"), /HttpOnly; SameSite=Strict/);
+    assert.match(res.headers.get("set-cookie"), /HttpOnly; SameSite=Lax/);
 });
 
 test("keeps each account's library private", async () => {

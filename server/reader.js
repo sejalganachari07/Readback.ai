@@ -1,4 +1,5 @@
 import { extractText, getDocumentProxy } from "unpdf";
+import { keyRing } from "./keys.js";
 
 const API_URL = "https://api.sarvam.ai/v1/chat/completions";
 const MODEL = "sarvam-105b"; // 128K token context
@@ -69,8 +70,8 @@ export function planParts(text) {
 }
 
 export async function askSarvam(system, user, signal) {
-    const key = process.env.SARVAM_API_KEY;
-    if (!key) throw fail(503, "The Listening Room needs SARVAM_API_KEY in your .env file. Add it and restart the server.");
+    const keys = keyRing();
+    if (!keys.count) throw fail(503, "This feature is not available right now. Please try again later.");
     const body = JSON.stringify({
         model: MODEL,
         messages: [{ role: "system", content: system }, { role: "user", content: user }],
@@ -84,31 +85,34 @@ export async function askSarvam(system, user, signal) {
         try {
             res = await fetch(API_URL, {
                 method: "POST",
-                headers: { "Content-Type": "application/json", "api-subscription-key": key },
+                headers: { "Content-Type": "application/json", "api-subscription-key": keys.key },
                 body,
                 signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
             });
             data = await res.json().catch(() => null);
         } catch (e) {
             if (signal.aborted) throw e;
-            throw fail(502, "Couldn't reach Sarvam. Check your connection and try again.");
+            throw fail(502, "Couldn't connect. Check your internet and try again.");
         }
         if (res.ok) {
+            keys.worked();
             const choice = data?.choices?.[0];
             const content = choice?.message?.content?.trim();
-            if (!content || choice.finish_reason === "length") throw fail(502, "Sarvam sent back an incomplete reply. Please try again.");
+            if (!content || choice.finish_reason === "length") throw fail(502, "The reply came back incomplete. Please try again.");
             return content;
         }
+        // No credit, a rejected key or a rate limit: try the other key before giving up or waiting.
+        if ([401, 402, 403, 429].includes(res.status) && keys.next()) continue;
         if ((res.status === 429 || res.status >= 500) && attempt < 3) {
             await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt));
             signal.throwIfAborted();
             continue;
         }
         console.error("Sarvam error", res.status, data?.error?.message ?? data?.message ?? "");
-        if (res.status === 401 || res.status === 403) throw fail(502, "Sarvam rejected the API key. Check SARVAM_API_KEY in your .env file.");
-        if (res.status === 402) throw fail(502, "Your Sarvam account is out of credits.");
-        if (res.status === 429) throw fail(502, "Sarvam's request limit was reached. Wait a minute and try again.");
-        throw fail(502, "Sarvam couldn't complete that request. Please try again.");
+        if (res.status === 401 || res.status === 403) throw fail(502, "This feature is not available right now. Please try again later.");
+        if (res.status === 402) throw fail(502, "This feature is not available right now. Please try again later.");
+        if (res.status === 429) throw fail(502, "Too many requests. Wait a minute and try again.");
+        throw fail(502, "Something went wrong. Please try again.");
     }
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { api } from "../store.jsx";
+import { api, dayKey, useStore } from "../store.jsx";
+import { allowedFor } from "../upgrade.jsx";
 import { OFFLINE, useDocuments } from "../documents.jsx";
 import { Reply, Viewer, streamSummary } from "../reader-ui.jsx";
 
@@ -8,6 +9,15 @@ const IDEAS = ["Summarise the main ideas", "Who are the key people or characters
 
 // A full-height chat with the books you've uploaded. Every answer links to the pages it came from.
 export default function AskBook() {
+    const { askTime, account, refreshAccount } = useStore();
+    // Time spent in the chat, counted while the tab is in view. Kept apart from reading, and never pages.
+    useEffect(() => {
+        let seconds = 0;
+        const count = setInterval(() => { if (!document.hidden && document.hasFocus()) seconds++; }, 1000);
+        const flush = () => { if (seconds > 0) { const n = Math.min(seconds, 3600); seconds -= n; askTime(n); } };
+        const sync = setInterval(flush, 30000);
+        return () => { clearInterval(count); clearInterval(sync); flush(); };
+    }, []);
     const { docs, messages, setMessages, selected, setSelected, refresh, update, problem, loadError } = useDocuments();
     const location = useLocation();
     const navigate = useNavigate();
@@ -41,7 +51,8 @@ export default function AskBook() {
 
     const all = docs ?? [];
     const picked = all.filter((d) => selected.includes(d.id));
-    const asking = picked.length ? picked : all;
+    const mayAsk = allowedFor("ask", all, account);
+    const asking = picked.length ? picked : all.filter((d) => mayAsk.has(d.id)); // on the free plan "all" means the books you can ask about
     const one = asking.length === 1 ? asking[0] : null;
     const working = Boolean(pending || busy);
     const canSummarise = asking.length > 0 && asking.length <= 10;
@@ -60,11 +71,12 @@ export default function AskBook() {
         try {
             const res = await fetch("/api/chat", {
                 method: "POST", signal: control.signal, headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ question, documentIds: asking.slice(0, 100).map((d) => d.id) }),
+                body: JSON.stringify({ question, documentIds: asking.slice(0, 100).map((d) => d.id), date: dayKey() }),
             });
             const data = await res.json().catch(() => null);
             if (!res.ok || !data) throw Object.assign(new Error(data?.error || OFFLINE), { status: res.status });
             setMessages(data.messages);
+            refreshAccount();
         } catch (err) {
             setText(question); // so a failed or stopped question can be sent again
             if (!control.signal.aborted) setError(problem(err));
@@ -91,6 +103,7 @@ export default function AskBook() {
                 (p) => p.total > 1 && setBusy(`Read ${p.done} of ${p.total} parts`));
             setShown({ title: doc.name, text, doc });
             await refresh();
+            refreshAccount();
         });
     }
 
@@ -102,6 +115,7 @@ export default function AskBook() {
                 (p) => p.total && setBusy(p.done < p.total ? `Summarised ${p.done} of ${p.total} books` : "Comparing them…"));
             setShown({ title: `Across ${list.length} books`, text });
             await refresh();
+            refreshAccount();
         });
     }
 
@@ -125,7 +139,7 @@ export default function AskBook() {
     return (
         <section className="ask" aria-label="Ask your Book">
             <header className="ask-head">
-                <h1>Ask your Book</h1>
+                <h2>Ask your Book</h2>
                 <div className="row">
                     {asking.length > 0 && (
                         <button className="quiet" disabled={working || !canSummarise} title={canSummarise ? undefined : "Pick up to 10 books to summarise together"}
@@ -138,10 +152,10 @@ export default function AskBook() {
             {all.length > 0 && (
                 <div className="scope" role="group" aria-label="Which books to ask">
                     <span>Asking</span>
-                    <button type="button" aria-pressed={!picked.length} onClick={() => setSelected([])}>All my books</button>
+                    <button type="button" aria-pressed={!picked.length} onClick={() => setSelected([])}>{account.premium || all.every((d) => mayAsk.has(d.id)) ? "All my books" : `My ${asking.length} open books`}</button>
                     {all.map((d) => (
                         <button key={d.id} type="button" aria-pressed={selected.includes(d.id)} title={d.name} onClick={() => toggle(d.id)}>
-                            {d.name.length > 28 ? `${d.name.slice(0, 26)}…` : d.name}
+                            {mayAsk.has(d.id) ? "" : "🔒 "}{d.name.length > 28 ? `${d.name.slice(0, 26)}…` : d.name}
                         </button>
                     ))}
                 </div>
@@ -211,7 +225,7 @@ export default function AskBook() {
                     ? <button type="button" className="send" aria-label="Stop" title="Stop" onClick={() => job.current.abort()}>■</button>
                     : <button className="send" aria-label="Send" title="Send" disabled={!text.trim() || !asking.length || Boolean(busy)}>➤</button>}
             </form>
-            <p className="hint">Enter to send, Shift+Enter for a new line. Text from your books is sent to Sarvam AI. AI can make mistakes, so check the cited pages.</p>
+            <p className="hint">Enter to send, Shift+Enter for a new line. AI can make mistakes, so check the cited pages.</p>
 
             {viewing && (
                 <Viewer doc={viewing} page={view.page} onPage={(page) => open(viewing.id, page)}

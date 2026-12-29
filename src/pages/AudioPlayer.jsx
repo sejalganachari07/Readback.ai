@@ -11,7 +11,8 @@ const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 const capital = (s) => s[0].toUpperCase() + s.slice(1);
 
 export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk, onSpin }) {
-    const { logListening, signedOut } = useStore();
+    const { logListening, signedOut, showLimit, game, refreshAccount } = useStore();
+    const locked = game?.lockedVoices ?? [];
     const [page, setPage] = useState(start ?? (doc.listenPage || doc.lastPage || 1));
     const [index, setIndex] = useState(start && start !== doc.listenPage ? 0 : doc.listenSentence);
     const [loaded, setLoaded] = useState({ page: 0, sentences: [] });
@@ -42,7 +43,8 @@ export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk
     const fail = useCallback((e) => {
         setPlaying(false);
         setWaiting(false);
-        if (e.status === 401) signedOut();
+        if (e.status === 401) signedOut(true);
+        else if (e.status === 402) showLimit(e.message);
         else setError(e.message);
     }, []);
 
@@ -208,8 +210,10 @@ export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk
                         </select>
                     </label>
                     <label>Voice
-                        <select value={voice} onChange={(e) => change(setVoice)(e.target.value)}>
-                            {VOICES.map((v) => <option key={v} value={v}>{capital(v)}</option>)}
+                        <select value={voice} onChange={(e) => (locked.includes(e.target.value)
+                            ? showLimit(`${capital(e.target.value)} is an exclusive voice. Unlock the voice pack in Rewards, or upgrade to Premium.`)
+                            : change(setVoice)(e.target.value))}>
+                            {VOICES.map((v) => <option key={v} value={v}>{capital(v)}{locked.includes(v) ? " 🔒" : ""}</option>)}
                         </select>
                     </label>
                     <label>Language
@@ -225,7 +229,7 @@ export default function AudioPlayer({ doc, start, onSave, onClose, onRead, onAsk
                         <button className="quiet" onClick={onAsk}>Ask about this book</button>
                     </div>
                     <p className="heard"><small>Listening time is tracked for you{heard >= 60 ? `: ${Math.floor(heard / 60)} min this time` : ""}. See it on Progress.</small></p>
-                    <p><small>Each line is sent to Sarvam AI to be spoken, and uses your Sarvam credits. Lines you've already heard are replayed from your library.</small></p>
+                    <p><small>Lines you've already heard replay instantly.</small></p>
                 </div>
             </div>
         </section>

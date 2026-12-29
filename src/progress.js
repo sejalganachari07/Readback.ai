@@ -9,9 +9,9 @@ const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 
 const daysIn = (year, month) => new Date(year, month + 1, 0).getDate();
 
 // Any reading, listening or pages read on a day counts as activity for streaks.
-export function activityOf({ log = {}, listenLog = {}, pagesLog = {} }) {
+export function activityOf({ log = {}, listenLog = {}, pagesLog = {}, askLog = {} }) {
     const days = {};
-    for (const map of [log, listenLog, pagesLog]) {
+    for (const map of [log, listenLog, pagesLog, askLog]) {
         for (const [d, n] of Object.entries(map)) if (n) days[d] = (days[d] || 0) + n;
     }
     return days;
@@ -137,3 +137,55 @@ export function duration(minutes) {
 
 // "<1 min" rather than "0 min" for a little listening.
 export const listened = (seconds) => (seconds > 0 && seconds < 60 ? "<1 min" : duration(Math.round(seconds / 60)));
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export const monthName = (m) => MONTHS[m];
+
+// Minutes read on each day of one month (month is 0-11), for the Home chart.
+export function monthBars(log = {}, year, month) {
+    const count = new Date(year, month + 1, 0).getDate();
+    const bars = Array.from({ length: count }, (_, i) => {
+        const d = new Date(year, month, i + 1);
+        const key = dayKey(d);
+        return { key, label: String(i + 1), title: d.toLocaleDateString("en", { weekday: "short", month: "short", day: "numeric" }), minutes: log[key] || 0 };
+    });
+    return finish(bars, `${MONTHS[month]} ${year}`);
+}
+
+// Minutes read in each month of one year.
+export function yearBars(log = {}, year) {
+    const bars = MONTHS.map((name, m) => {
+        const prefix = `${year}-${String(m + 1).padStart(2, "0")}-`;
+        const minutes = Object.entries(log).reduce((n, [k, v]) => (k.startsWith(prefix) ? n + v : n), 0);
+        return { key: prefix, label: name.slice(0, 3), title: `${name} ${year}`, minutes };
+    });
+    return finish(bars, String(year));
+}
+
+function finish(bars, title) {
+    const total = bars.reduce((n, b) => n + b.minutes, 0);
+    const active = bars.filter((b) => b.minutes > 0);
+    return { title, bars, total, active: active.length, average: active.length ? Math.round(total / active.length) : 0, best: active.length ? active.reduce((a, b) => (b.minutes > a.minutes ? b : a)) : null };
+}
+
+// Monday to Sunday of the week that holds `now`, with minutes read each day.
+export function weekBars(log = {}, now = new Date()) {
+    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+    const bars = Array.from({ length: 7 }, (_, i) => {
+        const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+        const key = dayKey(d);
+        return { key, label: d.toLocaleDateString("en", { weekday: "short" }), title: d.toLocaleDateString("en", { weekday: "long", month: "short", day: "numeric" }), minutes: log[key] || 0 };
+    });
+    const first = new Date(monday), last = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+    const fmt = (d) => d.toLocaleDateString("en", { month: "short", day: "numeric" });
+    return finish(bars, `${fmt(first)} to ${fmt(last)}`);
+}
+
+// Pages a day needed to finish by a date, for the "Finish by" line.
+export function paceFor(book, now = new Date()) {
+    if (!book?.targetOn || book.status === "done") return null;
+    const left = book.pages - book.page;
+    const days = Math.round((Date.parse(book.targetOn) - Date.parse(dayKey(now))) / 86400000) + 1;
+    if (days < 1) return { late: true, left, days: 0, perDay: left };
+    return { late: false, left, days, perDay: Math.ceil(left / days) };
+}

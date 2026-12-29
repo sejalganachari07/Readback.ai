@@ -25,3 +25,9 @@ services:
         value: "1"
       - key: SARVAM_API_KEY
         sync: false # you paste this in the Render dashboard; it never goes in git
+      - key: SARVAM_API_KEY_2
+        sync: false # optional backup key, used when the first runs out of credit
+      - key: ADMIN_USERS
+        sync: false # comma-separated account names allowed to manage rewards and grant plans
+      - key: PLANS_JSON
+        sync: false # optional: prices, checkout links and limits, see the README

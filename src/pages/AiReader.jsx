@@ -6,6 +6,7 @@ import { OFFLINE, useDocuments } from "../documents.jsx";
 import { Viewer } from "../reader-ui.jsx";
 import AudioPlayer from "./AudioPlayer.jsx";
 import { Cassette } from "../ui.jsx";
+import { allowedFor } from "../upgrade.jsx";
 
 const MAX_MB = 50;
 
@@ -19,7 +20,7 @@ async function upload(file, collection, signal) {
 
 // Listening only: add a PDF, press Listen to Book. Summaries and questions are in Ask your Book.
 export default function AiReader() {
-    const { listenLog, activity } = useStore();
+    const { listenLog, activity, account, showLimit, refreshAccount } = useStore();
     const { docs, setDocs, select, refresh, update, problem, loadError } = useDocuments();
     const location = useLocation();
     const navigate = useNavigate();
@@ -29,6 +30,7 @@ export default function AiReader() {
     const [view, setView] = useState(null);
     const [listening, setListening] = useState(null); // { id, start, key }
     const [error, setError] = useState("");
+    const [over, setOver] = useState(false); // a file is being dragged over the drop zone
     const [spinning, setSpinning] = useState(false); // the player is making sound
     const job = useRef(null);
     const fileInput = useRef(null);
@@ -60,8 +62,9 @@ export default function AiReader() {
 
     const groups = [...new Set((docs ?? []).map((d) => d.collection))];
 
-    function choose(e) {
-        const picked = [...e.target.files];
+    function choose(e) { pick([...e.target.files]); }
+
+    function pick(picked) {
         const tooBig = picked.some((f) => f.size > MAX_MB * 1024 * 1024);
         setError(tooBig ? `Each PDF must be smaller than ${MAX_MB} MB.` : "");
         setFiles(tooBig ? [] : picked);
@@ -106,15 +109,18 @@ export default function AiReader() {
 
     const viewing = view && docs?.find((d) => d.id === view.id);
     const heard = listening && docs?.find((d) => d.id === listening.id);
+    const mayListen = allowedFor("listen", docs ?? [], account);
     const listen = (id, start) => {
+        if (!mayListen.has(id)) return showLimit(`The free plan includes The Listening Room for ${account.limits.listen} books, and you're using ${account.usage.listen}. Upgrade to Premium to listen to more.`);
+        refreshAccount(); // the first line played takes a place
         setListening({ id, start, key: Date.now() });
         window.scrollTo({ top: 0, behavior: "smooth" });
     };
 
     return (
         <>
-            <h1 className="room-title">The Listening Room <Cassette doc={heard} spinning={spinning} className="small" /></h1>
-            <p className="lede">Your private documents, read aloud. Add a PDF and press Listen to Book. For summaries and questions, use Ask your Book.</p>
+            <h2 className="room-title">The Listening Room <Cassette doc={heard} spinning={spinning} className="small" /></h2>
+            <p className="lede">Your private documents, read aloud. Add a PDF and press Listen to Book. For summaries and questions, use the Ask your Book tab.</p>
 
             {heard && (
                 <AudioPlayer key={listening.key} doc={heard} start={listening.start} onSpin={setSpinning} onClose={() => setListening(null)}
@@ -139,8 +145,12 @@ export default function AiReader() {
             <div className="grid">
                 <form className="paper" onSubmit={submitUpload}>
                     <h3>Add documents</h3>
-                    <label>PDFs, up to {MAX_MB} MB each
+                    <label className={`drop${over ? " over" : ""}`}
+                        onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+                        onDrop={(e) => { e.preventDefault(); setOver(false); pick([...e.dataTransfer.files].filter((f) => /\.pdf$/i.test(f.name))); }}>
                         <input ref={fileInput} type="file" multiple accept="application/pdf,.pdf" onChange={choose} disabled={Boolean(busy)} />
+                        <b>{files.length ? `${files.length} ${files.length === 1 ? "PDF" : "PDFs"} ready` : "Drop PDFs here, or click to choose"}</b>
+                        <small>{files.length ? files.map((f) => f.name).join(", ") : `Up to ${MAX_MB} MB each`}</small>
                     </label>
                     <label>Collection (optional)
                         <input value={collection} maxLength="60" list="collections" onChange={(e) => setCollection(e.target.value)} />
@@ -165,7 +175,7 @@ export default function AiReader() {
                                             <small>{d.pages} {d.pages === 1 ? "page" : "pages"}{d.listenPage ? `, listened up to page ${d.listenPage} (${Math.round((d.listenPage / d.pages) * 100)}%)` : ", not listened to yet"}</small>
                                             <progress value={d.listenPage} max={d.pages} aria-label={`Listening progress through ${d.name}`} />
                                             <div className="row">
-                                                <button className="listen" onClick={() => listen(d.id)}>🎧 Listen to Book</button>
+                                                <button className="listen" onClick={() => listen(d.id)}>🎧 Listen to Book{mayListen.has(d.id) ? "" : " 🔒"}</button>
                                                 <button className="ghost" onClick={() => move(d)}>Collection</button>
                                                 <button className="ghost" onClick={() => remove(d)}>Delete</button>
                                             </div>

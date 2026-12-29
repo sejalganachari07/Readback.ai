@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store.jsx";
 import { axis, bestStreak, duration, listened, monthGoal, PERIODS, streak, summary, weekDots } from "../progress.js";
 import { coverUrl, Icon, percent } from "../ui.jsx";
-import { SessionCard, useReadingSession } from "../session.jsx";
+import { useNavigate } from "react-router-dom";
+import { clock, useReadingSession } from "../session.jsx";
 import { ScratchCard } from "../scratch.jsx";
 
 const METRICS = [["minutes", "Minutes"], ["pages", "Pages"], ["listen", "Listening"]];
@@ -61,10 +62,10 @@ function GoalDialog({ goal, monthlyGoal, onSave, onClose }) {
 export default function Progress() {
     const { books, log, listenLog, pagesLog, goal, monthlyGoal, activity, rewards, setGoals } = useStore();
     const tracker = useReadingSession();
+    const navigate = useNavigate();
     const [name, setName] = useState("month");
     const [metric, setMetric] = useState("minutes");
     const [editing, setEditing] = useState(false);
-    const [saved, setSaved] = useState(null); // the session just finished
 
     const now = new Date();
     const s = summary({ log, listenLog, pagesLog, books, goal }, name, now);
@@ -96,11 +97,10 @@ export default function Progress() {
                 </div>
             </header>
 
-            <SessionCard tracker={tracker} onFinished={setSaved} />
-            {saved && (
+            {tracker.session && (
                 <p className="paper note" role="status">
-                    Saved {count(saved.minutes, "minute")}{saved.pages ? ` and ${count(saved.pages, "page")}` : ""} of {saved.title}.
-                    <button className="ghost" onClick={() => setSaved(null)}>Dismiss</button>
+                    Reading now: <b>{tracker.book.title}</b>, {clock(tracker.seconds)}.
+                    <button onClick={() => navigate("/")}>Open the timer</button>
                 </p>
             )}
             {fresh.length > 0 && (
@@ -185,14 +185,14 @@ export default function Progress() {
 
             <section className="pg-recent">
                 <div className="pg-title"><h2>Recently Read</h2></div>
-                {recent.length === 0 && <p className="paper note">Start a reading session above and the book will show up here.</p>}
+                {recent.length === 0 && <p className="paper note">Start a reading session on Home and the book will show up here.</p>}
                 {recent.map((b) => (
                     <div key={b.id} className="paper pg-book">
                         {b.coverId ? <img src={coverUrl(b.coverId, "S")} alt="" loading="lazy" onError={(e) => e.target.remove()} /> : <span className="mini" style={{ background: b.color }} aria-hidden="true" />}
                         <div><b>{b.title}</b><small>{b.author}</small></div>
                         <div className="meter"><progress value={b.page} max={b.pages} aria-label={`Progress through ${b.title}`} /><span>{percent(b)}%</span></div>
                         <button className="ghost" disabled={Boolean(tracker.session) || b.status === "done"}
-                            onClick={() => { tracker.start(b.id); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+                            onClick={async () => { await tracker.start(b.id); navigate("/"); }}>
                             {b.status === "done" ? "Finished" : "Continue Reading"}
                         </button>
                     </div>
